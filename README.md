@@ -12,6 +12,23 @@ See [the release summary](GITHUB_RELEASE_6.0.21.md) and
 [6.0.21 notes](RELEASE_NOTES_6.0.21.md). 502 automated tests pass;
 Windows GUI/playback testing remains necessary.
 
+
+## Screenshots
+
+MKV Encoder Q 6.0.21. Click a screenshot to view it at full size.
+
+### Encoder
+
+[![Encoder tab](screenshots/encoder.png)](screenshots/encoder.png)
+
+### Cleaner
+
+[![Cleaner tab](screenshots/cleaner.png)](screenshots/cleaner.png)
+
+### Rename
+
+[![Rename tab](screenshots/rename.png)](screenshots/rename.png)
+
 Created by Jeff Deprey.
 
 MKV Encoder Q 5.1 combines the Encoder, MKV Cleaner, and batch Rename
