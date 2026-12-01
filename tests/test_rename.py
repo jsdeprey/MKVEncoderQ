@@ -99,8 +99,7 @@ class RenameTests(unittest.TestCase):
         self.assertIn('text="Activity Log"', source)
         self.assertIn('height=7, wrap="word", state="disabled"', source)
         helper = inspect.getsource(RenameGUI._append_activity_log)
-        self.assertIn('log.configure(state="normal")', helper)
-        self.assertIn('log.configure(state="disabled")', helper)
+        self.assertIn("append_log(log,", helper)
 
     def test_rename_restores_writable_state_if_nas_changes_attribute(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -427,7 +426,7 @@ class RenameTests(unittest.TestCase):
             OptimizerGUI.paths_renamed(gui, {old: new})
         self.assertIn(str(new), gui.filter_order)
         self.assertNotIn(str(old), gui.filter_order)
-        gui.apply_media_view.assert_called_once_with(preserve_order=True)
+        gui.apply_media_view.assert_not_called()
 
     def test_encoder_rename_migrates_pending_inspection_path(self):
         old = Path("//nas/share/Old.mkv")
@@ -480,8 +479,8 @@ class RenameTests(unittest.TestCase):
         migrated_event = gui.events.get_nowait()
         self.assertEqual(migrated_event[1], new)
         self.assertEqual(migrated_event[2].path, new)
-        gui.inspection_cache.rename.assert_called_once_with(old, new)
-        gui.apply_media_view.assert_called_once_with(preserve_order=True)
+        gui.inspection_cache.rename_cached.assert_called_once_with({old: new})
+        gui.apply_media_view.assert_not_called()
 
     def test_completed_output_becomes_missing_and_can_return(self):
         with tempfile.TemporaryDirectory() as directory:

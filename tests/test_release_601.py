@@ -1,3 +1,4 @@
+from worker_fixtures import install_file_worker
 import tempfile
 import threading
 import unittest
@@ -29,13 +30,17 @@ class ReleaseTests(unittest.TestCase):
                     busy_callback=lambda path:(False,''), renamed_callback=Mock(), _replace_paths=Mock(),
                     undo_button=Mock(), status_var=Mock(), activity_log=None)
                 with patch.object(RenameGUI, '_append_activity_log'):
+                    install_file_worker(ui)
                     RenameGUI.undo(ui)
                 self.assertEqual(backup.read_bytes(), b'original')
                 self.assertEqual(output.read_bytes(), b'encoded')
                 self.assertFalse(renamed_backup.exists())
 
     def retry_ui(self):
-        path=Path('copying.mp4')
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        path = Path(folder.name) / 'copying.mp4'
+        path.touch()
         ui=SimpleNamespace(inspection_generation=2, inspection_errors={path:'Permission denied'},
             inspection_cancel=threading.Event(), inspect_new_files=True, table=Mock(),
             inspection_enqueued=set(), _log=Mock(), queue_inspection=Mock(), after=Mock())
@@ -44,7 +49,7 @@ class ReleaseTests(unittest.TestCase):
     def test_exhausted_temporary_failure_is_reinspected(self):
         path,ui=self.retry_ui()
         OptimizerGUI._retry_deferred_inspection(ui,path,2)
-        ui.queue_inspection.assert_called_once_with([path],force=True)
+        ui.queue_inspection.assert_called_once_with([path],force=True,automatic_retry=True)
 
     def test_success_cancel_and_old_directory_stop_deferred_retry(self):
         for kind in ('success','cancel','generation'):

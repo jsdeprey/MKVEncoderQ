@@ -1,3 +1,4 @@
+from worker_fixtures import install_file_worker
 import tempfile
 import unittest
 from pathlib import Path
@@ -54,6 +55,10 @@ class CleanupViewTests(unittest.TestCase):
             with patch("psutil.pid_exists", return_value=True):
                 self.assertEqual(visible(), {converted, failed})
                 self.assertEqual(rows[str(converted)]["backup"], "[ Present ]")
+                gui.deleted_backups = set()
+                self.assertEqual(
+                    OptimizerGUI._backup_status(gui, converted, "Waiting"), "[ Present ]")
+
                 self.assertIn("Failed encode retained", rows[str(failed)]["file"])
 
                 backup.unlink()
@@ -80,6 +85,39 @@ class CleanupViewTests(unittest.TestCase):
             self.assertEqual(OptimizerGUI._existing_backup(None, encoded, Config(), {}), backup)
             (root / "Movie.mp4.bak").touch()
             self.assertIsNone(OptimizerGUI._existing_backup(None, encoded, Config(), {}))
+
+    def test_delete_all_backups_in_cleanup_before_first_encode(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            sources = [root / f"Movie{number}.mkv" for number in range(4)]
+            backups = [Path(str(source) + ".bak") for source in sources]
+            for path in sources + backups:
+                path.touch()
+            cells = {str(source): {"status": "Waiting", "backup": "[ Present ]"}
+                     for source in sources}
+            def table_set(iid, column, value=None):
+                if value is not None:
+                    cells[iid][column] = value
+                return cells[iid].get(column)
+            table = SimpleNamespace(set=table_set, exists=lambda iid: iid in cells)
+            gui = SimpleNamespace(
+                table=table, cleanup_var=SimpleNamespace(get=lambda: True),
+                deleted_backups=set(), completed_outputs={},
+                retained_failed_outputs={}, _cleanup_visible_paths=set(sources),
+                _marked_filename=lambda path: path.name, _log=lambda text: None)
+            gui._existing_backup = lambda *args: OptimizerGUI._existing_backup(gui, *args)
+            gui._retained_candidates = lambda *args: OptimizerGUI._retained_candidates(gui, *args)
+            gui._backup_status = lambda *args: OptimizerGUI._backup_status(gui, *args)
+            gui._apply_filter_to_path = lambda path: OptimizerGUI._refresh_cleanup_row(gui, path)
+            gui._refresh_backup_cell = lambda *args, **kwargs: OptimizerGUI._refresh_backup_cell(gui, *args, **kwargs)
+            with patch("video_optimizer.gui.load_config", return_value=Config()), patch(
+                    "video_optimizer.gui.messagebox.askyesno", return_value=True):
+                install_file_worker(gui)
+                OptimizerGUI._delete_backups(gui, list(zip(backups, sources)))
+            self.assertTrue(all(source.is_file() for source in sources))
+            self.assertTrue(all(not backup.exists() for backup in backups))
+            self.assertEqual(gui.deleted_backups, set(sources))
+            self.assertEqual(gui._cleanup_visible_paths, set())
 
     def test_cleanup_cannot_start_an_encode(self):
         gui = SimpleNamespace(running=False, cleanup_var=SimpleNamespace(get=lambda: True))

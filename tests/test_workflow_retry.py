@@ -1,3 +1,4 @@
+from worker_fixtures import install_file_worker
 import queue
 import tempfile
 import threading
@@ -56,6 +57,7 @@ class WorkflowRetryTests(unittest.TestCase):
         retained = gui.retained_failed_outputs[self.failed]
         retained.write_bytes(b"encode")
         with patch("video_optimizer.gui.messagebox.askyesno", return_value=True):
+            install_file_worker(gui)
             OptimizerGUI._delete_retained(gui, self.failed)
         self.assertFalse(retained.exists())
         self.assertEqual(self.failed.read_bytes(), b"original")
@@ -67,6 +69,7 @@ class WorkflowRetryTests(unittest.TestCase):
         self.live.items[self.failed].status = "Encoding"
         with patch("video_optimizer.gui.messagebox.askyesno") as ask:
             OptimizerGUI._accept_retained(gui, self.failed)
+            install_file_worker(gui)
             OptimizerGUI._delete_retained(gui, self.failed)
         ask.assert_not_called()
 
@@ -137,7 +140,9 @@ class WorkflowRetryTests(unittest.TestCase):
             inspection_cache=Mock(), inspection_cycle_active=True,
             cancel_inspection_button=Mock())
         self.assertEqual(OptimizerGUI.queue_inspection(gui, [self.failed]), 0)
+        gui.inspection_retry_state = {self.failed: (None, 2)}
         self.assertEqual(OptimizerGUI.queue_inspection(gui, [self.failed], force=True), 1)
+        self.assertNotIn(self.failed, gui.inspection_retry_state)
         self.assertNotIn(self.failed, gui.inspection_errors)
         gui.inspection_cache.discard.assert_called_once_with(self.failed)
         self.assertEqual(gui.inspection_queue.get_nowait(), self.failed)
@@ -154,6 +159,40 @@ class WorkflowRetryTests(unittest.TestCase):
 
     def test_ffprobe_permission_message_is_transient(self):
         self.assertTrue(transient_inspection_error(RuntimeError("movie.mkv: Permission denied")))
+
+    def test_unchanged_corruption_stops_but_file_growth_resets_retry_limit(self):
+        self.failed.write_bytes(b"broken")
+        gui = SimpleNamespace(
+            inspection_generation=0, inspection_errors={self.failed: "invalid data found"},
+            inspection_cancel=threading.Event(), inspect_new_files=True,
+            table=Mock(), inspection_enqueued=set(), _log=Mock(),
+            queue_inspection=Mock())
+        for _ in range(4):
+            OptimizerGUI._retry_deferred_inspection(gui, self.failed, 0)
+        self.assertEqual(gui.queue_inspection.call_count, 2)
+        self.assertIn(self.failed, gui.inspection_errors)
+        self.failed.write_bytes(b"copy continues with more bytes")
+        OptimizerGUI._retry_deferred_inspection(gui, self.failed, 0)
+        self.assertEqual(gui.queue_inspection.call_count, 3)
+        self.assertEqual(gui.inspection_retry_state[self.failed][1], 1)
+        self.failed.unlink()
+        OptimizerGUI._retry_deferred_inspection(gui, self.failed, 0)
+        self.assertEqual(gui.queue_inspection.call_count, 3)
+
+    def test_changed_file_is_queued_again_after_retries_are_exhausted(self):
+        from video_optimizer.inspection import inspection_file_signature
+        self.failed.write_bytes(b"partial")
+        gui = SimpleNamespace(live=self.live, inspection_results={},
+            inspection_errors={self.failed: "invalid data found"},
+            inspection_retry_state={self.failed: (inspection_file_signature(self.failed), 2)},
+            inspection_lock=threading.Lock(), inspection_enqueued=set(),
+            inspection_total=0, inspection_queue=queue.Queue(), inspection_cache=Mock(),
+            inspection_cycle_active=True, cancel_inspection_button=Mock())
+        self.assertEqual(OptimizerGUI.queue_inspection(gui, [self.failed]), 0)
+        self.failed.write_bytes(b"completed copy")
+        self.assertEqual(OptimizerGUI.queue_inspection(gui, [self.failed]), 1)
+        self.assertNotIn(self.failed, gui.inspection_errors)
+        self.assertNotIn(self.failed, gui.inspection_retry_state)
 
     def test_explicit_inspect_bypasses_success_cache(self):
         gui = SimpleNamespace(live=self.live, inspection_results={self.failed: Mock()},

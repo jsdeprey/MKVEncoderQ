@@ -93,6 +93,7 @@ class EncodeCommitTests(unittest.TestCase):
             else:
                 outcome = encode(original, root, output_root, config, backup)
                 self.assertEqual(outcome.output, output)
+                self.assertEqual(outcome.audio_streams, len(original.audios))
                 self.assertEqual(outcome.bytes_after, len(b"verified output"))
                 self.assertEqual(output.read_bytes(), b"verified output")
                 self.assertFalse(temporary_paths[0].exists())

@@ -8,7 +8,7 @@ from typing import Iterator
 from .models import MediaFile
 
 
-IGNORED_MARKERS = (".cleaning.", ".mkvclean-temp.", ".video-optimizer-")
+IGNORED_MARKERS = (".cleaning.", ".mkvclean-temp.", ".video-optimizer-", "mkvencoderq-rename-")
 
 
 def _eligible_name(path: Path) -> bool:

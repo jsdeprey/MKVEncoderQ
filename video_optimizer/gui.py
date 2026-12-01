@@ -1,4 +1,5 @@
 from __future__ import annotations
+from .activity_log import ActivityLogPanel, append_log
 
 import logging
 import os
@@ -13,9 +14,11 @@ import uuid
 import webbrowser
 from dataclasses import replace
 from pathlib import Path
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, messagebox, ttk, font as tkfont
 
 from . import __version__
+from .background import run_background
+from .session_stats import SessionStats
 from .config import Config, application_directory, default_config_path, load_config, save_config
 from .encoder import (BackupAlreadyExists, EncodeCancelled,
                       EncodeVerificationFailed, encode, accept_retained_output,
@@ -23,7 +26,8 @@ from .encoder import (BackupAlreadyExists, EncodeCancelled,
 from .drop import expand_dropped_paths
 from .inspection import (InspectionCache, MediaInspection, inspect_media,
                          inspection_from_media, inspection_matches,
-                         inspection_sort_key, inspect_with_retry, transient_inspection_error)
+                         inspection_sort_key, inspect_with_retry, transient_inspection_error,
+                         inspection_file_signature)
 from .models import Decision
 from .queueing import LiveQueue
 from .scanner import VIDEO_EXTENSIONS, inspect_for_forced_encode, scan_file
@@ -38,7 +42,7 @@ from .subprocesses import helper_creation_flags
 # controls the left-to-right presentation, so future column moves do not
 # require rewriting row data or click handlers.
 ENCODER_DISPLAY_COLUMNS = (
-    "handle", "file", "path", "media", "rating", "status", "savings",
+    "handle", "file", "path", "media", "audio_count", "rating", "status", "savings",
     "current_size", "projected", "decision", "action", "backup",
     "selected", "force",
 )
@@ -128,7 +132,7 @@ def _size_text(value: int | None) -> str:
         return "—"
     size = float(value)
     for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
-        if size < 1024 or unit == "TiB":
+        if abs(size) < 1024 or unit == "TiB":
             return f"{size:.1f} {unit}"
         size /= 1024
     return "—"
@@ -891,6 +895,7 @@ class OptimizerGUI(tk.Frame):
         self.inspection_started_at = 0.0
         self.inspection_results: dict[Path, MediaInspection] = {}
         self.inspection_errors: dict[Path, str] = {}
+        self.inspection_retry_state: dict[Path, tuple[object, int]] = {}
         self.inspection_cache = InspectionCache()
         self.inspection_batch: list[Path] = []
         self.filtered_rows: set[str] = set()
@@ -995,11 +1000,11 @@ class OptimizerGUI(tk.Frame):
         file_actions.pack(side="right", padx=(0, 6))
         self.home_button = ttk.Button(
             file_actions, text="Home", command=self.go_home)
-        self.home_button.pack(fill="x", pady=(0, 4))
+        self.home_button.pack(side="left", padx=(0, 6))
         self.remove_missing_button = ttk.Button(
             file_actions, text="Remove Missing Files",
             command=self.remove_missing_files, state="disabled")
-        self.remove_missing_button.pack(fill="x")
+        self.remove_missing_button.pack(side="left")
 
         inventory_row = ttk.Frame(self, padding=(10, 0, 10, 5))
         inventory_row.pack(fill="x")
@@ -1034,6 +1039,14 @@ class OptimizerGUI(tk.Frame):
             inspect_row, text="Cancel Inspection", command=self.cancel_inspection,
             state="disabled")
         self.cancel_inspection_button.pack(side="right")
+
+        stats_row = ttk.Frame(self, padding=(10, 0, 10, 5))
+        stats_row.pack(fill="x")
+        self.session_stats = SessionStats()
+        self.session_stats_var = tk.StringVar(value="Session — press Start to begin")
+        ttk.Label(stats_row, textvariable=self.session_stats_var).pack(side="left")
+        ttk.Button(stats_row, text="Session Stats", command=self._show_session_stats).pack(side="right")
+        self.after(1000, self._tick_session_stats)
 
         filter_row = ttk.Frame(self, padding=(10, 0, 10, 5))
         filter_row.pack(fill="x")
@@ -1073,16 +1086,30 @@ class OptimizerGUI(tk.Frame):
             style="FilterReady.TLabel", font=("Segoe UI", 9, "italic"))
         self.filter_note_label.pack(side="right", padx=(8, 0))
 
+        # Pack the footer before the expanding content so it cannot be pushed
+        # below the window when the available height decreases.
+        self.status_var = tk.StringVar(value="Stopped")
+        ttk.Label(self, textvariable=self.status_var, relief="sunken", anchor="w").pack(fill="x", side="bottom")
+        self.encoder_panes = tk.PanedWindow(
+            self, orient="vertical", sashwidth=8, sashrelief="raised",
+            showhandle=True, borderwidth=0)
+        self.encoder_panes.pack(fill="both", expand=True, padx=10, pady=(0, 6))
+        list_frame = ttk.Frame(self.encoder_panes)
+        self.encoder_list_frame = list_frame
+        list_frame.rowconfigure(0, weight=1)
+        list_frame.columnconfigure(0, weight=1)
+        self.encoder_panes.add(list_frame, minsize=100, stretch="always")
         columns = ("handle", "force", "file", "status", "progress", "savings",
                    "current_size", "projected", "decision", "action", "selected", "path",
-                   "clean", "media", "rating", "backup")
-        self.table = ttk.Treeview(self, columns=columns, show="headings", height=16)
+                   "clean", "media", "rating", "backup", "audio_count")
+        self.table = ttk.Treeview(list_frame, columns=columns, show="headings", height=4)
         self.table.configure(displaycolumns=ENCODER_DISPLAY_COLUMNS)
         for key, label, width in (("handle", "", 34),
                                   ("force", _force_all_text([]), 100),
                                   ("clean", _clean_all_text([]), 100),
                                   ("file", "File", 240), ("path", "Path", 300),
-                                  ("media", "Media", 135), ("rating", "Rating", 90),
+                                  ("media", "Media", 135), ("audio_count", "Audio", 48),
+                                  ("rating", "Rating", 90),
                                   ("status", "Status", 105),
                                   ("progress", "Progress", 80), ("savings", "Savings", 72),
                                   ("current_size", "Source size", 84),
@@ -1103,8 +1130,7 @@ class OptimizerGUI(tk.Frame):
             else:
                 self.table.heading(key, text=label)
             self.table.column(
-                key, width=width, minwidth=width if key in {
-                    "handle", "force", "selected", "clean"} else 20,
+                key, width=width, minwidth=width,
                 # Only genuinely variable text benefits from spare width.
                 # Predictable status/size/action fields stay compact instead
                 # of growing while Decision / result remains truncated.
@@ -1117,13 +1143,16 @@ class OptimizerGUI(tk.Frame):
         self.table.bind("<Button-3>", self._show_file_menu)
         self.table.bind("<Shift-F10>", self._show_selected_file_menu)
         self.table.bind("<Control-a>", self._select_all_rows)
-        scroll = ttk.Scrollbar(self, orient="vertical", command=self.table.yview)
-        self.table.configure(yscrollcommand=scroll.set)
-        self.table.pack(fill="both", expand=True, padx=(10, 0))
-        scroll.place(relx=1.0, rely=0.09, relheight=0.55, anchor="ne")
+        scroll = ttk.Scrollbar(list_frame, orient="vertical", command=self.table.yview)
+        horizontal = ttk.Scrollbar(list_frame, orient="horizontal", command=self.table.xview)
+        self.table.configure(yscrollcommand=scroll.set, xscrollcommand=horizontal.set)
+        self.table.grid(row=0, column=0, sticky="nsew")
+        scroll.grid(row=0, column=1, sticky="ns")
+        horizontal.grid(row=1, column=0, sticky="ew")
 
-        detail = ttk.LabelFrame(self, text="Current file / details", padding=10)
-        detail.pack(fill="both", expand=True, padx=10, pady=10)
+        detail = ttk.LabelFrame(self.encoder_panes, text="Current file / details", padding=10)
+        self.encoder_detail_frame = detail
+        self.encoder_panes.add(detail, minsize=250, stretch="never")
         self.current_var = tk.StringVar(value="Ready. Choose an input folder and press Start.")
         ttk.Label(detail, textvariable=self.current_var,
                   font=("Segoe UI", 14, "bold")).pack(anchor="w")
@@ -1141,9 +1170,27 @@ class OptimizerGUI(tk.Frame):
         log_frame.pack(fill="both", expand=True)
         self.log = tk.Text(log_frame, height=7, wrap="word", state="disabled")
         self.log.pack(fill="both", expand=True)
-        self.status_var = tk.StringVar(value="Stopped")
-        ttk.Label(self, textvariable=self.status_var, relief="sunken", anchor="w").pack(fill="x", side="bottom")
+        self.log_panel = ActivityLogPanel(log_frame, self.log, "Encoder")
+        self.after_idle(self._initialize_encoder_panes)
         self.apply_theme(self.theme_name)
+
+    def _initialize_encoder_panes(self) -> None:
+        # Reserve the summary/progress controls plus at least four log lines.
+        # Measure with Tk's actual font metrics rather than assuming a DPI.
+        total = self.encoder_panes.winfo_height()
+        if total <= 1:
+            self.after(50, self._initialize_encoder_panes)
+            return
+        linespace = tkfont.Font(font=self.log.cget("font")).metrics("linespace")
+        requested = self.encoder_detail_frame.winfo_reqheight()
+        minimum = max(1, requested - 3 * linespace)
+        self.encoder_panes.paneconfigure(self.encoder_detail_frame, minsize=minimum)
+        table_minimum = 100
+        self.encoder_panes.paneconfigure(self.encoder_list_frame, minsize=table_minimum)
+        sash = max(table_minimum, total - requested - 8)
+        self.encoder_panes.sash_place(0, 0, sash)
+        # Only the file-list pane stretches when the window changes size.
+        # PanedWindow enforces the lower pane minimum during sash dragging.
 
     def apply_theme(self, theme: str) -> None:
         self.theme_name = theme if theme in {"light", "dark"} else "light"
@@ -1309,6 +1356,8 @@ class OptimizerGUI(tk.Frame):
             self.inspect_new_toggle.configure(background=colors["bg"])
         if hasattr(self, "clean_new_toggle"):
             self.clean_new_toggle.configure(background=colors["bg"])
+        if hasattr(self, "encoder_panes"):
+            self.encoder_panes.configure(background=colors["border"])
         if hasattr(self, "log"):
             self.log.configure(background=colors["field"], foreground=colors["fg"],
                                insertbackground=colors["fg"], selectbackground=colors["select"])
@@ -1443,7 +1492,8 @@ class OptimizerGUI(tk.Frame):
             except (OSError, ValueError) as exc:
                 self._log(f"Could not save the Clean After Encode setting: {exc}")
 
-    def queue_inspection(self, paths, force: bool = False) -> int:
+    def queue_inspection(self, paths, force: bool = False,
+                         automatic_retry: bool = False) -> int:
         """Queue uncached media inspections without blocking the interface."""
         cycle_was_active = getattr(self, "inspection_cycle_active", False)
         queued = 0
@@ -1454,14 +1504,24 @@ class OptimizerGUI(tk.Frame):
             # thousands of inspection jobs are prepared.
             if self.live is None or path not in self.live.items:
                 path = path.resolve()
-            if path in getattr(self, "retained_action_paths", {}):
+            if any(path in paths for paths in getattr(self, "retained_action_paths", {}).values()):
                 continue
-            if not force and (path in self.inspection_results or path in self.inspection_errors):
+            recheck = force
+            retry_state = getattr(self, "inspection_retry_state", {})
+            if not force and path in self.inspection_errors:
+                previous = retry_state.get(path)
+                signature = inspection_file_signature(path)
+                recheck = previous is not None and signature is not None and signature != previous[0]
+                if not recheck:
+                    continue
+            if not recheck and path in self.inspection_results:
                 continue
             with self.inspection_lock:
                 if path in self.inspection_enqueued:
                     continue
-                if force:
+                if recheck:
+                    if not automatic_retry:
+                        retry_state.pop(path, None)
                     self.inspection_results.pop(path, None)
                     self.inspection_errors.pop(path, None)
                     self.inspection_cache.discard(path)
@@ -1508,7 +1568,14 @@ class OptimizerGUI(tk.Frame):
                     path = self.inspection_queue.get_nowait()
                 except queue.Empty:
                     break
-                self.inspection_active_path = path
+                if any(path in paths for paths in getattr(self, "retained_action_paths", {}).values()):
+                    self.inspection_queue.put(path)
+                    path = None
+                else:
+                    self.inspection_active_path = path
+            if path is None:
+                self.inspection_cancel.wait(0.1)
+                continue
             error = ""
             result = None
             try:
@@ -1565,8 +1632,27 @@ class OptimizerGUI(tk.Frame):
             return
         if not self.table.exists(str(path)) or path in self.inspection_enqueued:
             return
-        self._log(f"Retrying temporary inspection failure: {path.name}")
-        self.queue_inspection([path], force=True)
+        try:
+            path.stat()
+        except FileNotFoundError:
+            getattr(self, "inspection_retry_state", {}).pop(path, None)
+            return
+        except OSError:
+            pass
+        if not hasattr(self, "inspection_retry_state"):
+            self.inspection_retry_state = {}
+        signature = inspection_file_signature(path)
+        previous, attempts = self.inspection_retry_state.get(path, (signature, 0))
+        if signature != previous:
+            attempts = 0
+        if attempts >= 2:
+            self._log(f"Inspection failed after bounded retries: {path.name} — "
+                      "file unchanged. Automatic inspection will retry if the file changes.")
+            return
+        self.inspection_retry_state[path] = (signature, attempts + 1)
+        self._log(f"Retrying temporary inspection failure ({attempts + 1}/2 "
+                  f"for this file revision): {path.name}")
+        self.queue_inspection([path], force=True, automatic_retry=True)
 
     def cancel_inspection(self) -> None:
         self.inspection_cancel.set()
@@ -1638,10 +1724,14 @@ class OptimizerGUI(tk.Frame):
         if not self.table.exists(iid):
             return
         values = list(self.table.item(iid, "values"))
-        while len(values) < 15:
+        while len(values) < 17:
             values.append("—")
         values[13] = result.media_text if result else "Inspection failed"
         values[14] = result.rating if result else "ERROR"
+        values[16] = (str(result.audio_streams) if result and result.audio_streams is not None else "—")
+        if not hasattr(self, "audio_stream_counts"):
+            self.audio_stream_counts = {}
+        self.audio_stream_counts[path] = result.audio_streams if result else None
         status = str(values[3])
         if status == "Not selected" and len(values) > 8:
             values[8] = "Excluded from processing"
@@ -1654,6 +1744,17 @@ class OptimizerGUI(tk.Frame):
                 "Failed", "Cancelled", "Reverted", "Missing"}:
             values[8] = f"Inspection failed: {error}"
         self.table.item(iid, values=values)
+
+    def _set_audio_count(self, source: Path, count: int | None) -> None:
+        if not hasattr(self, "audio_stream_counts"):
+            self.audio_stream_counts = {}
+        self.audio_stream_counts[source] = count
+        result = getattr(self, "inspection_results", {}).get(source)
+        if result is not None:
+            self.inspection_results[source] = replace(result, audio_streams=count)
+        iid = str(source)
+        if self.table.exists(iid):
+            self.table.set(iid, "audio_count", str(count) if count is not None else "—")
 
     def _all_table_rows(self) -> list[str]:
         if not self.filter_order:
@@ -1691,7 +1792,8 @@ class OptimizerGUI(tk.Frame):
     def _path_matches_active_filter(self, path: Path) -> bool:
         """Return whether one inventory record belongs in the active view."""
         if OptimizerGUI._cleanup_enabled(self):
-            if getattr(self, "directory_discovery_active", False):
+            if (getattr(self, "directory_discovery_active", False)
+                    or getattr(self, "use_cached_cleanup", False)):
                 # Inventory completion refreshes all rows using shared folder
                 # listings. Keep existing marks while that scan is in flight.
                 return path in getattr(self, "_cleanup_visible_paths", ())
@@ -1762,7 +1864,8 @@ class OptimizerGUI(tk.Frame):
         return candidates
 
     def _refresh_cleanup_row(self, path: Path) -> bool:
-        config = getattr(self, "_cleanup_config", None) or self.run_config or load_config(None)
+        config = (getattr(self, "_cleanup_config", None)
+                  or getattr(self, "run_config", None) or load_config(None))
         status = str(self.table.set(str(path), "status"))
         displayed = self.completed_outputs.get(path, path)
         backup = False
@@ -1773,6 +1876,15 @@ class OptimizerGUI(tk.Frame):
             backup = backup_path is not None and backup_path.is_file()
             retained = self._retained_candidates(
                 path, config, getattr(self, "_cleanup_folder_candidates", None))
+        if not hasattr(self, "discovered_retained"):
+            self.discovered_retained = {}
+        self.discovered_retained[path] = set(retained)
+        if not hasattr(self, "discovered_backup_paths"):
+            self.discovered_backup_paths = {}
+        if backup:
+            self.discovered_backup_paths[path] = backup_path
+        else:
+            self.discovered_backup_paths.pop(path, None)
         label = self._marked_filename(displayed)
         if retained:
             verified_failure = any(verification_record(path, output) for output in retained)
@@ -1780,9 +1892,14 @@ class OptimizerGUI(tk.Frame):
                               else "Unverified retained output")
             label = f"[{retained_label}] {label}"
         self.table.set(str(path), "file", label)
+        if not hasattr(self, "discovered_backups"):
+            self.discovered_backups = set()
         if backup:
+            self.discovered_backups.add(path)
             self.table.set(str(path), "backup", "[ Present ]")
-        elif str(self.table.set(str(path), "backup")) == "[ Present ]":
+        else:
+            self.discovered_backups.discard(path)
+        if not backup and str(self.table.set(str(path), "backup")) == "[ Present ]":
             self.table.set(str(path), "backup", "—")
         visible = backup or bool(retained)
         if visible:
@@ -1821,6 +1938,16 @@ class OptimizerGUI(tk.Frame):
         else:
             self.table.detach(iid)
             self.filtered_rows.add(iid)
+
+    def _refresh_discovered_leftovers(self) -> None:
+        self._cleanup_config = getattr(self, "run_config", None) or load_config(None)
+        self._cleanup_folder_backups = {}
+        self._cleanup_folder_candidates = {}
+        try:
+            for iid in self._all_table_rows():
+                OptimizerGUI._refresh_cleanup_row(self, Path(iid))
+        finally:
+            del self._cleanup_config, self._cleanup_folder_backups, self._cleanup_folder_candidates
 
     def apply_media_view(self, preserve_order: bool = False) -> None:
         """Filter the inventory and keep hidden rows out of processing."""
@@ -2165,7 +2292,7 @@ class OptimizerGUI(tk.Frame):
                 "retained_failed_outputs", "encode_failure_details",
                 "manual_acceptance_notes",
                 "deleted_backups", "dropped_entries", "inspection_results",
-                "inspection_errors", "inspection_enqueued", "inspection_batch",
+                "inspection_errors", "inspection_retry_state", "inspection_enqueued", "inspection_batch",
                 "reanalyze_preserve"):
             value = getattr(self, attribute, None)
             if value is not None and hasattr(value, "clear"):
@@ -2853,13 +2980,10 @@ class OptimizerGUI(tk.Frame):
             state="normal" if all(
                 str(self.table.set(row, "status")) not in {"Sampling", "Encoding", "Paused"}
                 for row in selected_rows) else "disabled")
-        if status == "Completed" or OptimizerGUI._cleanup_enabled(self):
+        if status == "Completed" or backup_path.is_file():
             selected_backups = []
             seen_backups: set[Path] = set()
             for _row, selected_path, selected_values in selected_data:
-                if (str(selected_values[3]) != "Completed"
-                        and not OptimizerGUI._cleanup_enabled(self)):
-                    continue
                 if OptimizerGUI._retained_path_busy(self, selected_path):
                     continue
                 selected_backup = self._existing_backup(selected_path, config)
@@ -2984,7 +3108,7 @@ class OptimizerGUI(tk.Frame):
 
     def remove_missing_files(self) -> None:
         """Remove all Missing rows from this session without touching disk."""
-        rows = [iid for iid in self.table.get_children()
+        rows = [iid for iid in self._all_table_rows()
                 if str(self.table.set(iid, "status")) == "Missing"]
         self._remove_rows_from_list(rows)
         self._refresh_missing_button()
@@ -2994,7 +3118,7 @@ class OptimizerGUI(tk.Frame):
             return
         has_missing = any(
             str(self.table.set(iid, "status")) == "Missing"
-            for iid in self.table.get_children())
+            for iid in self._all_table_rows())
         self.remove_missing_button.configure(
             state="normal" if has_missing else "disabled")
 
@@ -3138,11 +3262,15 @@ class OptimizerGUI(tk.Frame):
         # These paths already came from the Encoder/Rename queues. Keep this
         # in-memory operation off the NAS: this method also updates lists with
         # thousands of entries and used to resolve every one on Tk's thread.
+        visible_before = list(self.table.get_children())
         self.filter_order = OptimizerGUI._all_table_rows(self)
         # Preserve this inventory order through later inspection/filter
         # refreshes too. Only an explicit Sort choice clears this flag.
         self.manual_order_active = True
         resolved = {Path(old): Path(new) for old, new in mapping.items()}
+        stats = getattr(self, "session_stats", None)
+        if stats:
+            stats.rename_paths(resolved)
         displayed_paths = {
             path for path in {*resolved, *self.completed_outputs}
             if self.table.exists(str(path))
@@ -3165,7 +3293,7 @@ class OptimizerGUI(tk.Frame):
                 "progressive_targets",
                 "queued_reanalysis", "queued_force", "missing_row_values",
                 "retained_failed_outputs", "encode_failure_details",
-                "manual_acceptance_notes", "audio_overrides"):
+                "manual_acceptance_notes", "audio_overrides", "audio_stream_counts"):
             values = getattr(self, attribute, {})
             setattr(self, attribute, {
                 source_mapping.get(path, path): value
@@ -3176,6 +3304,14 @@ class OptimizerGUI(tk.Frame):
             for path, root in self.dropped_entries.items()}
         self.deleted_backups = {
             source_mapping.get(path, path) for path in self.deleted_backups}
+        self.discovered_backups = {source_mapping.get(path, path)
+                                   for path in getattr(self, "discovered_backups", set())}
+        self._cleanup_visible_paths = {source_mapping.get(path, path)
+                                      for path in getattr(self, "_cleanup_visible_paths", set())}
+        self.discovered_backup_paths = {source_mapping.get(path, path): resolved.get(backup, backup)
+                                       for path, backup in getattr(self, "discovered_backup_paths", {}).items()}
+        self.discovered_retained = {source_mapping.get(path, path): {resolved.get(p, p) for p in outputs}
+                                   for path, outputs in getattr(self, "discovered_retained", {}).items()}
         self.completed_outputs = {
             source_mapping.get(source, source): resolved.get(output, output)
             for source, output in self.completed_outputs.items()
@@ -3235,8 +3371,7 @@ class OptimizerGUI(tk.Frame):
             self.drag_iid = str(source_mapping.get(Path(drag_iid), Path(drag_iid)))
             self.drag_rows = [str(source_mapping.get(Path(row), Path(row)))
                               for row in getattr(self, "drag_rows", ())]
-        for old, new in source_mapping.items():
-            self.inspection_cache.rename(old, new)
+        self.inspection_cache.rename_cached(source_mapping)
         self.filter_order = [str(source_mapping.get(Path(iid), Path(iid)))
                              for iid in self.filter_order]
         self.filtered_rows = {
@@ -3265,17 +3400,26 @@ class OptimizerGUI(tk.Frame):
                 values[2], values[11] = OptimizerGUI._marked_filename(
                     self, output), str(output.parent)
                 self.table.item(iid, values=values)
-        # Rebuilding a Treeview row attaches it even when its prior row was
-        # filtered out.  Regenerate the view from the migrated inventory so a
-        # rename cannot make hidden files appear or leave selected files
-        # outside the active filter.
-        apply_view = getattr(self, "apply_media_view", None)
-        if callable(apply_view):
-            apply_view(preserve_order=True)
+        # Rename changes paths, not the user's current view. Completed rows may
+        # have stopped matching Wasteful after encoding but remain visible for
+        # review. Keep them visible, and keep previously detached rows hidden.
+        visible_after = [str(source_mapping.get(Path(iid), Path(iid)))
+                         for iid in visible_before]
+        OptimizerGUI._restore_rename_visibility(self, visible_after)
         self._refresh_force_all_heading()
         self._refresh_encode_all_heading()
         self._refresh_clean_all_heading()
         self._refresh_missing_button()
+
+    def _restore_rename_visibility(self, visible_order: list[str]) -> None:
+        visible = set(visible_order)
+        self.filtered_rows = set(self.filter_order) - visible
+        for iid in self.filter_order:
+            if iid not in visible and self.table.exists(iid):
+                self.table.detach(iid)
+        for iid in visible_order:
+            if self.table.exists(iid):
+                self.table.move(iid, "", "end")
 
     def _copy_text(self, text: str) -> None:
         self.clipboard_clear()
@@ -3407,34 +3551,100 @@ class OptimizerGUI(tk.Frame):
         self.retained_action_paths[source] = paths
         return live, paths
 
+    def reserve_file_paths(self, paths: set[Path]):
+        """Reserve a transaction against Encoder, Cleaner and inspection."""
+        if not paths:
+            return None
+        if paths & getattr(self, "external_cleaning_paths", set()):
+            return None
+        if any(paths & other for other in self.retained_action_paths.values()):
+            return None
+        with self.inspection_lock:
+            if self.inspection_active_path in paths:
+                return None
+            live = self.live
+            if live is not None and not live.reserve_retained(paths):
+                return None
+            key = next(iter(paths))
+            self.retained_action_paths[key] = paths
+
+        def release():
+            if live is not None:
+                live.release_retained(paths)
+            self.retained_action_paths.pop(key, None)
+        return release
+
+    def _start_file_task(self, paths, work, finished):
+        if getattr(self, "file_task_active", False):
+            messagebox.showinfo("File operation", "A file operation is still running.", parent=self)
+            return False
+        release = self.reserve_file_paths(set(paths))
+        if release is None:
+            messagebox.showinfo("File busy", "One of these files is currently in use.", parent=self)
+            return False
+
+        def complete(result, error):
+            try:
+                finished(result, error)
+            finally:
+                release()
+        try:
+            started = run_background(self, work, complete)
+        except Exception:
+            release()
+            raise
+        if not started:
+            release()
+        return started
+
+    def _finish_deleted_row(self, source, retained=False):
+        """Update the affected row from a worker result without NAS queries."""
+        if retained:
+            removed = self.retained_failed_outputs.pop(source, None)
+            getattr(self, "discovered_retained", {}).get(source, set()).discard(removed)
+        else:
+            self.deleted_backups.add(source)
+            getattr(self, "discovered_backup_paths", {}).pop(source, None)
+            getattr(self, "discovered_backups", set()).discard(source)
+        iid = str(source)
+        if not self.table.exists(iid):
+            return
+        self.table.set(iid, "backup", "Deleted" if not retained else self.table.set(iid, "backup"))
+        label = self._marked_filename(self.completed_outputs.get(source, source))
+        self.table.set(iid, "file", label)
+        if OptimizerGUI._cleanup_enabled(self):
+            # Cached leftovers were collected by the inventory worker.
+            remaining = source in getattr(self, "discovered_backups", ())
+            remaining = remaining or source in self.retained_failed_outputs
+            remaining = remaining or bool(getattr(self, "discovered_retained", {}).get(source))
+            visible = getattr(self, "_cleanup_visible_paths", set())
+            visible.add(source) if remaining else visible.discard(source)
+            OptimizerGUI._set_path_filter_visibility(self, source, remaining)
+        self._refresh_encode_all_heading()
+
     def _delete_retained(self, source: Path) -> None:
         retained = self.retained_failed_outputs.get(source)
         if retained is None or OptimizerGUI._retained_path_busy(self, source):
             return
         if not messagebox.askyesno("Delete retained output",
-                f"Delete only this retained encode? The original movie will be kept.\n\n{retained}", parent=self):
+                f"Delete this retained encode?\n\n{retained}", parent=self):
             return
-        reservation = self._reserve_retained_action(source, retained)
-        if reservation is None:
-            return
-        live, paths = reservation
-        try:
-            if retained.resolve() in {source.resolve(), self.completed_outputs.get(source)}:
+        output = self.completed_outputs.get(source)
+        def work():
+            if retained.resolve() in {source.resolve(), output}:
                 raise ValueError("Refusing to delete an original or completed movie")
             ensure_retained_writable(retained)
             retained.unlink()
             remove_record(retained)
-        except Exception as exc:
-            messagebox.showerror("Could not delete retained output", str(exc), parent=self)
-            return
-        finally:
-            if live is not None:
-                live.release_retained(paths)
-            self.retained_action_paths.pop(source, None)
-        self.retained_failed_outputs.pop(source, None)
-        self._log(f"Deleted retained output: {retained}; original untouched")
-        if OptimizerGUI._cleanup_enabled(self):
-            self._apply_filter_to_path(source)
+
+        def finished(result, error):
+            if error:
+                messagebox.showerror("Could not delete retained output", str(error), parent=self)
+            else:
+                self._finish_deleted_row(source, retained=True)
+                self._log(f"Deleted retained output: {retained}")
+        if self._start_file_task({source, retained}, work, finished):
+            self._log(f"Deleting retained output: {retained}")
 
     def _accept_retained(self, source: Path) -> None:
         retained = self.retained_failed_outputs.get(source)
@@ -3504,6 +3714,7 @@ class OptimizerGUI(tk.Frame):
         self.missing_row_values.pop(resolved, None)
         self.inspection_results.pop(resolved, None)
         self.inspection_errors.pop(resolved, None)
+        getattr(self, "inspection_retry_state", {}).pop(resolved, None)
         self.retained_failed_outputs.pop(resolved, None)
         self.encode_failure_details.pop(resolved, None)
         self.filtered_rows.discard(iid)
@@ -3522,7 +3733,8 @@ class OptimizerGUI(tk.Frame):
         if status == "Reverted":
             return "Restored"
         if status not in {"Completed", "Skipped", "Failed"}:
-            return "—"
+            return ("[ Present ]" if source in getattr(self, "discovered_backups", ())
+                    and source not in self.deleted_backups else "—")
         backup = _backup_path(source, config.backup_suffix)
         if check_disk and backup.is_file():
             return "[ Present ]"
@@ -3545,108 +3757,67 @@ class OptimizerGUI(tk.Frame):
             self._apply_filter_to_path(source)
 
     def _backup_cell_clicked(self, iid: str) -> None:
-        source = Path(iid).resolve()
+        source = Path(iid)
         config = getattr(self, "run_config", None) or load_config(None)
         if OptimizerGUI._retained_path_busy(self, source):
             return
-        backup = self._existing_backup(source, config)
-        if backup.is_file():
-            self._delete_backup(backup, source)
-        else:
-            self._refresh_backup_cell(source, check_disk=True)
+        backup = getattr(self, "discovered_backup_paths", {}).get(source)
+        self._delete_backup(backup or _backup_path(source, config.backup_suffix), source)
 
     def _delete_backup(self, backup: Path, source: Path | None = None) -> None:
-        if any(backup in paths for paths in getattr(self, "retained_action_paths", {}).values()):
-            messagebox.showinfo("File busy", "A retained-output action is using this backup.", parent=self)
-            return
-        if not backup.is_file():
-            if source is not None:
-                self._refresh_backup_cell(source, check_disk=True)
-            messagebox.showinfo(
-                "Backup not found", f"The backup file no longer exists:\n\n{backup}",
-                parent=self)
-            return
-        if not messagebox.askyesno(
-                "Delete backup file",
-                "Permanently delete this backup file?\n\n"
-                f"{backup}\n\nThis cannot be undone.", parent=self):
-            return
-        try:
-            backup.unlink()
-        except OSError as exc:
-            messagebox.showerror(
-                "Could not delete backup", f"{backup}\n\n{exc}", parent=self)
-            return
-        if source is not None:
-            resolved = source.resolve()
-            self.deleted_backups.add(resolved)
-            self._refresh_backup_cell(resolved, check_disk=False)
-        self._log(f"Deleted backup: {backup}")
+        self._delete_backups([(backup, source or backup)])
 
     def _delete_backups(self, entries: list[tuple[Path, Path]]) -> None:
-        """Delete exact selected backup paths after one batch confirmation."""
-        existing: list[tuple[Path, Path, int]] = []
-        for backup, source in entries:
-            try:
-                existing.append((Path(backup), Path(source), backup.stat().st_size))
-            except OSError:
-                continue
-        if not existing:
-            messagebox.showinfo(
-                "No backup files found",
-                "None of the selected videos currently has a backup.",
-                parent=self)
+        entries = list(dict.fromkeys((Path(backup), Path(source)) for backup, source in entries))
+        if not entries:
             return
-        total_size = sum(size for _backup, _source, size in existing)
-        names = "\n".join(f"• {backup}" for backup, _source, _size in existing[:12])
-        if len(existing) > 12:
-            names += f"\n• …and {len(existing) - 12} more"
+        names = "\n".join(str(backup) for backup, _source in entries[:12])
+        if len(entries) > 12:
+            names += f"\n…and {len(entries) - 12} more"
         if not messagebox.askyesno(
                 "Delete selected backup files",
-                f"Permanently delete {len(existing)} selected backup "
-                f"file{'s' if len(existing) != 1 else ''} "
-                f"({_size_text(total_size)})?\n\n{names}\n\n"
-                "Encoded video files will not be deleted. This cannot be undone.",
-                parent=self):
+                f"Permanently delete {len(entries)} selected backup file(s)?\n\n"
+                f"{names}\n\nThis cannot be undone.", parent=self):
             return
-        failures: list[tuple[Path, str]] = []
-        for backup, source, _size in existing:
-            try:
-                if any(backup in paths for paths in getattr(self, "retained_action_paths", {}).values()):
-                    raise OSError("Retained-output action is using this backup")
-                backup.unlink()
-            except OSError as exc:
-                failures.append((backup, str(exc)))
-                self._refresh_backup_cell(source, check_disk=True)
-                continue
-            self.deleted_backups.add(source)
-            self._refresh_backup_cell(source, check_disk=False)
-            self._log(f"Deleted backup: {backup}")
-        if failures:
-            details = "\n".join(
-                f"• {backup.name}: {error}" for backup, error in failures[:8])
-            if len(failures) > 8:
-                details += f"\n• …and {len(failures) - 8} more"
-            messagebox.showwarning(
-                "Some backups could not be deleted",
-                f"Deleted {len(existing) - len(failures)} of {len(existing)} "
-                f"backup files.\n\n{details}", parent=self)
+        def work():
+            deleted, failed = [], []
+            for backup, source in entries:
+                try:
+                    backup.unlink()
+                    deleted.append((backup, source))
+                except OSError as error:
+                    failed.append((backup, str(error)))
+            return deleted, failed
+
+        def finished(result, error):
+            if error:
+                messagebox.showerror("Backup deletion failed", str(error), parent=self)
+                return
+            deleted, failed = result
+            for backup, source in deleted:
+                stats = getattr(self, "session_stats", None)
+                if stats is not None:
+                    stats.backup_deleted(backup)
+                self._finish_deleted_row(source)
+                self._log(f"Deleted backup: {backup}")
+            if failed:
+                details = "\n".join(f"{path}: {reason}" for path, reason in failed[:8])
+                messagebox.showwarning(
+                    "Some backups could not be deleted",
+                    f"Deleted {len(deleted)} of {len(entries)} backups.\n\n{details}", parent=self)
+        paths = {path for entry in entries for path in entry}
+        if self._start_file_task(paths, work, finished):
+            self._log(f"Deleting {len(entries)} backup file(s)…")
 
     def _revert_to_backup(self, source: Path) -> None:
         """Restore one completed original and discard its encoded output."""
-        source = source.resolve()
+        source = Path(source)
         if OptimizerGUI._retained_path_busy(self, source):
             messagebox.showinfo("File busy", "A retained-output action is using this file.", parent=self)
             return
         config = getattr(self, "run_config", None) or load_config(None)
         backup = _backup_path(source, config.backup_suffix)
         output = self.completed_outputs.get(source, source)
-        if not backup.is_file():
-            self._refresh_backup_cell(source, check_disk=True)
-            messagebox.showinfo(
-                "Backup not found",
-                f"The backup file no longer exists:\n\n{backup}", parent=self)
-            return
         if not messagebox.askyesno(
                 "Revert to backup",
                 "Restore the original file from its backup?\n\n"
@@ -3654,13 +3825,25 @@ class OptimizerGUI(tk.Frame):
                 f"Encoded output permanently removed:\n{output}\n\n"
                 "This cannot be undone by MKV Encoder Q.", parent=self):
             return
-        try:
+        def work():
             _restore_backup_transaction(source, output, backup)
-        except OSError as exc:
-            messagebox.showerror(
-                "Could not restore backup",
-                f"No completed restore was left in place.\n\n{exc}", parent=self)
-            return
+            try:
+                probe_program = resolve_program(config.ffprobe)
+                return inspect_media(source, probe_program).audio_streams
+            except Exception:
+                return None
+        def finished(result, error):
+            if error:
+                messagebox.showerror("Could not restore backup", str(error), parent=self)
+                return
+            self._finish_revert(source, output, backup)
+            OptimizerGUI._set_audio_count(self, source, result)
+        self._start_file_task({source, output, backup}, work, finished)
+
+    def _finish_revert(self, source, output, backup):
+        stats = getattr(self, "session_stats", None)
+        if stats:
+            stats.reverted(output)
         self.completed_outputs.pop(source, None)
         self.deleted_backups.discard(source)
         self.force_encode_paths.discard(source)
@@ -3684,8 +3867,11 @@ class OptimizerGUI(tk.Frame):
         self._refresh_encode_all_heading()
         self._refresh_force_all_heading()
         self._log(f"Restored original from backup: {source}")
+        getattr(self, "discovered_backups", set()).discard(source)
+        getattr(self, "discovered_backup_paths", {}).pop(source, None)
         if OptimizerGUI._cleanup_enabled(self):
-            self._apply_filter_to_path(source)
+            remaining = bool(getattr(self, "discovered_retained", {}).get(source))
+            OptimizerGUI._set_path_filter_visibility(self, source, remaining)
 
     def _set_file_forced(self, iid: str, path: Path, enabled: bool,
                          values: list | None = None,
@@ -3822,12 +4008,33 @@ class OptimizerGUI(tk.Frame):
         target = getattr(self, "urgent_events", None) if urgent else None
         (target if target is not None else self.events).put(event)
 
+    def _tick_session_stats(self):
+        data = self.session_stats.snapshot()
+        self.session_stats_var.set(
+            f"Session • {data['completed']} completed • Processed ≈{_size_text(data['processed'])}"
+            f" • Written {_size_text(data['written'])} • Saved {_size_text(data['saved'])}"
+            f" • Encode time {_duration_text(data['seconds'])}")
+        self.after(1000, self._tick_session_stats)
+
+    def _show_session_stats(self):
+        data = self.session_stats.snapshot()
+        saved_percent = data["saved"] / data["original"] * 100 if data["original"] else 0
+        messagebox.showinfo("Session Stats",
+            f"Completed encodes: {data['completed']}\n"
+            f"Original size: {_size_text(data['original'])}\n"
+            f"Encoded size: {_size_text(data['encoded'])}\n"
+            f"Potential savings: {_size_text(data['saved'])} ({saved_percent:.1f}%)\n"
+            f"Session backups remaining: {_size_text(data['backups'])}\n"
+            f"Net space reclaimed for completed encodes: {_size_text(data['reclaimed'])}\n"
+            f"Encode time (including pauses): {_duration_text(data['seconds'])}\n\n"
+            "Processed bytes for the active file are estimated from encoding progress. "
+            "Backup totals follow operations performed through this app. "
+            "Negative reclaimed space means completed encodes and their backups use more space.",
+            parent=self)
+
     def _log(self, text: str) -> None:
         write_log("encoder", text)
-        self.log.configure(state="normal")
-        self.log.insert("end", text + "\n")
-        self.log.see("end")
-        self.log.configure(state="disabled")
+        append_log(self.log, text + "\n")
 
     def _continue_pending_start(self) -> None:
         """Resume a deferred Start only if the request was not cancelled."""
@@ -3971,6 +4178,7 @@ class OptimizerGUI(tk.Frame):
             f"{'s' if selected_count != 1 else ''} selected for encoding.")
         self._sync_queue_order()
         self.reanalyze_preserve.clear()
+        self.session_stats = SessionStats()
         self.running = True
         self.start_pending = False
         self._set_filter_lock_state(True)
@@ -4214,7 +4422,11 @@ class OptimizerGUI(tk.Frame):
                     file_cancel = threading.Event()
                     self.current_cancel_event = file_cancel
                     self._emit("encoding_controls", True)
+                    self._emit("session_begin", waiting.size)
                     def on_progress(percent: float, detail: str) -> None:
+                        written = re.search(r"([0-9.]+) MiB", detail)
+                        self._emit("session_progress", percent,
+                                   int(float(written[1]) * 1_048_576) if written else 0)
                         status = "Paused" if self.pause_event.is_set() else "Encoding"
                         self._emit("row", path, status, f"{percent:.1f}%", savings,
                                    current_size, projected, decision)
@@ -4226,6 +4438,9 @@ class OptimizerGUI(tk.Frame):
                     outcome = encode(result.media, source_root, job_output,
                                      config, backup, hb, probe,
                                      file_cancel, on_progress, self.pause_event, on_pause)
+                    self._emit("session_complete", outcome.bytes_before, outcome.bytes_after,
+                               outcome.backup, outcome.output)
+                    self._emit("audio_count", path, outcome.audio_streams)
                     for warning in outcome.warnings:
                         self._emit("log", f"Subtitle warning: {path.name} — {warning}")
                     previous_retained = self.retained_failed_outputs.pop(
@@ -4294,6 +4509,7 @@ class OptimizerGUI(tk.Frame):
                                projected, FAILED_DETAILS_TEXT)
                     self._emit("log", f"Failed: {path.name} — {exc}")
                 finally:
+                    self._emit("session_finish")
                     self.encode_active.clear()
                     self.current_cancel_event = None
                     self.pause_event.clear()
@@ -4535,9 +4751,8 @@ class OptimizerGUI(tk.Frame):
                               and not getattr(self, "inspect_new_files", False)):
                             self.inspection_status_var.set(
                                 _inspection_summary(count, 0, 0, "off"))
-                        if (OptimizerGUI._cleanup_enabled(self)
-                                or not getattr(self, "inspect_new_files", False)):
-                            self.apply_media_view()
+                        self._refresh_discovered_leftovers()
+                        self.apply_media_view()
                         self._show_scan_status(
                             self.scan_enabled.is_set(), last_scan=time.strftime(
                                 "%I:%M:%S %p").lstrip("0"))
@@ -4594,6 +4809,7 @@ class OptimizerGUI(tk.Frame):
                 elif event[0] == "retained_accepted":
                     _, source, outcome, note, action_live, paths = event
                     self.completed_outputs[source] = outcome.output
+                    OptimizerGUI._set_audio_count(self, source, getattr(outcome, "audio_streams", None))
                     self.manual_acceptance_notes[source] = note
                     self.retained_failed_outputs.pop(source, None)
                     self.encode_failure_details.pop(source, None)
@@ -4609,6 +4825,14 @@ class OptimizerGUI(tk.Frame):
                     if self.table.exists(str(source)):
                         self._emit("row", source, "Completed", "100.0%", "—",
                                    _size_text(outcome.bytes_before), _size_text(outcome.bytes_after), note)
+                elif event[0] == "session_begin":
+                    self.session_stats.begin(event[1])
+                elif event[0] == "session_progress":
+                    self.session_stats.progress(event[1], event[2])
+                elif event[0] == "session_complete":
+                    self.session_stats.complete(event[1], event[2], event[3], event[4])
+                elif event[0] == "session_finish":
+                    self.session_stats.finish()
                 elif event[0] == "row":
                     _, path, status, progress, savings, current_size, projected, decision = event
                     if (status in {"Sampling", "Encoding", "Paused"}
@@ -4684,6 +4908,8 @@ class OptimizerGUI(tk.Frame):
                             and self.clean_available and not missing):
                         self.clean_paths.add(resolved)
                     inspection = getattr(self, "inspection_results", {}).get(resolved)
+                    audio_count = getattr(self, "audio_stream_counts", {}).get(
+                        resolved, inspection.audio_streams if inspection else None)
                     backup_status = (self._backup_status(
                                          resolved, status,
                                          check_disk=status not in {
@@ -4699,7 +4925,8 @@ class OptimizerGUI(tk.Frame):
                                   resolved in self.clean_paths, self.clean_available),
                               inspection.media_text if inspection else "—",
                               inspection.rating if inspection else "—",
-                              backup_status)
+                              backup_status,
+                              str(audio_count) if audio_count is not None else "—")
                     if row_existed:
                         self.table.item(
                             iid, values=values, tags=_row_tags(
@@ -4718,8 +4945,8 @@ class OptimizerGUI(tk.Frame):
                     if (not getattr(self, "directory_discovery_active", False)
                             and (not row_existed or previous_status != status)):
                         refresh_headings = True
-                        refresh_missing = (
-                            not row_existed or previous_status == "Missing"
+                        refresh_missing = (refresh_missing
+                            or not row_existed or previous_status == "Missing"
                             or status == "Missing")
                     if _should_queue_row_inspection(
                             getattr(self, "inspect_new_files", False), missing,
@@ -4739,8 +4966,15 @@ class OptimizerGUI(tk.Frame):
                     if result is not None:
                         self.inspection_results[resolved] = result
                         self.inspection_errors.pop(resolved, None)
+                        getattr(self, "inspection_retry_state", {}).pop(resolved, None)
                     else:
                         self.inspection_errors[resolved] = error
+                        if not hasattr(self, "inspection_retry_state"):
+                            self.inspection_retry_state = {}
+                        signature = inspection_file_signature(resolved)
+                        previous = self.inspection_retry_state.get(resolved)
+                        if previous is None or previous[0] != signature:
+                            self.inspection_retry_state[resolved] = (signature, 0)
                         if transient_inspection_error(error):
                             generation = getattr(self, "inspection_generation", 0)
                             self.after(30000, lambda path=resolved, gen=generation:
@@ -4782,6 +5016,8 @@ class OptimizerGUI(tk.Frame):
                         _inspection_summary(
                             getattr(self, "directory_discovered_count", total),
                             done, failed, "waiting"))
+                elif event[0] == "audio_count":
+                    self._set_audio_count(event[1], event[2])
                 elif event[0] == "inspection_metadata":
                     result = event[1]
                     result_path = Path(result.path)

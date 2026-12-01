@@ -61,7 +61,7 @@ class CoreTests(unittest.TestCase):
         table = Mock()
         table.exists.return_value = True
         table.item.return_value = values
-        result = SimpleNamespace(media_text="H.264 • 1080p", rating="WASTEFUL")
+        result = SimpleNamespace(media_text="H.264 • 1080p", rating="WASTEFUL", audio_streams=2)
         gui = SimpleNamespace(live=None, table=table)
         OptimizerGUI._update_row_media(gui, path, result)
         updated = table.item.call_args.kwargs["values"]
@@ -77,7 +77,7 @@ class CoreTests(unittest.TestCase):
         table = Mock()
         table.exists.return_value = True
         table.item.return_value = values
-        result = SimpleNamespace(media_text="H.264 • 1080p", rating="WASTEFUL")
+        result = SimpleNamespace(media_text="H.264 • 1080p", rating="WASTEFUL", audio_streams=2)
         gui = SimpleNamespace(live=None, table=table)
 
         OptimizerGUI._update_row_media(gui, path, result)
@@ -153,6 +153,32 @@ class CoreTests(unittest.TestCase):
         gui._refresh_encode_all_heading.assert_called_once_with()
         gui._refresh_force_all_heading.assert_called_once_with()
         gui._refresh_clean_all_heading.assert_called_once_with()
+        gui._refresh_missing_button.assert_called_once_with()
+
+    def test_missing_button_refresh_survives_later_waiting_row_update(self):
+        missing = Path("removed.mkv").resolve()
+        waiting = Path("added.mkv").resolve()
+        events = queue.Queue()
+        for path, status in ((missing, "Missing"), (waiting, "Waiting")):
+            events.put(("row", path, status, "—", "—", "1 KiB", "—", "Ready"))
+        table = Mock()
+        table.exists.return_value = True
+        table.set.side_effect = lambda iid, column: (
+            "Waiting" if iid == str(missing) else "Checking file...")
+        table.item.return_value = (
+            "☰", "", "", "Waiting", "—", "—", "1 KiB", "—", "", "", "", ".", "")
+        gui = SimpleNamespace(
+            running=True, events=events, table=table, completed_outputs={},
+            queued_reanalysis={}, queued_force={}, reanalyze_target=None,
+            missing_row_values={}, file_selection={}, live=None,
+            default_encode_selected=True, force_encode_paths=set(),
+            clean_paths=set(), clean_available=True, status_callback=None,
+            inspection_results={}, inspect_new_files=False,
+            _refresh_encode_all_heading=Mock(), _refresh_force_all_heading=Mock(),
+            _refresh_clean_all_heading=Mock(), _refresh_missing_button=Mock(),
+            after=Mock(), _drain_events=Mock(), last_global_refresh=time.monotonic())
+        OptimizerGUI._drain_events(gui)
+        self.assertTrue(events.empty())
         gui._refresh_missing_button.assert_called_once_with()
 
     def test_active_encode_feedback_uses_priority_queue(self):

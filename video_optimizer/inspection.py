@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import threading
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 from .config import application_directory
@@ -21,6 +21,7 @@ class MediaInspection:
     bit_rate: int | None
     duration: float | None
     rating: str
+    audio_streams: int | None = None
 
     @property
     def resolution(self) -> str:
@@ -109,7 +110,7 @@ def inspection_from_media(media: MediaInfo, modified_ns: int | None = None) -> M
     return MediaInspection(
         path=media.path.resolve(), size=media.size, modified_ns=modified_ns,
         codec=codec, width=width, height=height, bit_rate=bit_rate,
-        duration=media.duration,
+        duration=media.duration, audio_streams=len(media.audios),
         rating=media_rating(codec, width, height, bit_rate, media.size,
                             media.duration),
     )
@@ -204,6 +205,8 @@ class InspectionCache:
             for key, values in raw.items():
                 try:
                     values = dict(values)
+                    if "audio_streams" not in values:
+                        continue  # Older cache entries need fresh stream metadata.
                     values["path"] = Path(values["path"])
                     self._items[key] = MediaInspection(**values)
                 except (KeyError, TypeError, ValueError):
@@ -233,6 +236,14 @@ class InspectionCache:
             if persist:
                 self.save()
 
+    def rename_cached(self, mapping: dict[Path, Path]) -> None:
+        """Migrate known canonical keys without querying renamed NAS files."""
+        with self._lock:
+            self._items = {str(mapping.get(Path(key), Path(key))):
+                           replace(value, path=mapping.get(value.path, value.path))
+                           for key, value in self._items.items()}
+        threading.Thread(target=self.save, daemon=True).start()
+
     def rename(self, old: Path, new: Path) -> None:
         old, new = old.resolve(), new.resolve()
         with self._lock:
@@ -248,7 +259,7 @@ class InspectionCache:
                 path=new, size=stat.st_size, modified_ns=stat.st_mtime_ns,
                 codec=result.codec, width=result.width, height=result.height,
                 bit_rate=result.bit_rate, duration=result.duration,
-                rating=result.rating)
+                rating=result.rating, audio_streams=result.audio_streams)
             self.save()
 
     def save(self) -> None:
@@ -267,3 +278,12 @@ class InspectionCache:
                     temporary.unlink(missing_ok=True)
                 except OSError:
                     pass
+
+
+def inspection_file_signature(path: Path) -> tuple[int, int] | None:
+    """Identify a file revision without opening or reading its contents."""
+    try:
+        stat = path.stat()
+        return stat.st_size, stat.st_mtime_ns
+    except OSError:
+        return None

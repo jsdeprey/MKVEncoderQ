@@ -1,4 +1,8 @@
 from __future__ import annotations
+from video_optimizer.split_view import LogSplit
+from video_optimizer.activity_log import ActivityLogPanel, append_log
+from video_optimizer.background import run_background
+from video_optimizer.rename_gui import execute_rename_plan
 
 import os
 import queue
@@ -65,7 +69,7 @@ def _cleaner_play_path(path: Path, status: str) -> Path | None:
 
 
 def plan_filename_replacements(
-        paths: list[Path], find_text: str, replacement: str) -> dict[Path, Path]:
+        paths: list[Path], find_text: str, replacement: str, *, check_disk=True) -> dict[Path, Path]:
     """Validate a literal multi-file filename replacement before changing files."""
     if not find_text:
         raise ValueError("Enter text to find in the selected filenames.")
@@ -82,7 +86,7 @@ def plan_filename_replacements(
             raise ValueError(f"The renamed file must remain an MKV file: {new_name}")
         if destination in destinations:
             raise ValueError(f"More than one file would become: {new_name}")
-        if destination.exists() and destination != source:
+        if check_disk and destination.exists() and destination != source:
             raise ValueError(f"A file already exists with this name: {new_name}")
         destinations.add(destination)
         plan[source] = destination
@@ -582,8 +586,13 @@ class CleanerGUI(tk.Frame):
             text="Applies to every subtitle track for this run.",
             style="Muted.TLabel").pack(side="left", padx=(18, 0))
 
-        files_frame = self._section(self, "Found Files")
-        files_frame.pack(fill="both", expand=True, padx=12, pady=(0, 8))
+        ttk.Label(
+            self, text=f"MKVCleaner {__version__}", style="Footer.TLabel",
+        ).pack(side="bottom", anchor="e", padx=14, pady=(0, 8))
+        self.cleaner_panes = LogSplit(self)
+        self.cleaner_panes.pack(fill="both", expand=True, padx=12, pady=(0, 8))
+        detail_area = ttk.Frame(self.cleaner_panes)
+        files_frame = self._section(self.cleaner_panes, "Found Files")
         file_actions = ttk.Frame(files_frame)
         file_actions.pack(fill="x", pady=(0, 6))
         self.remove_all_button = ttk.Button(
@@ -598,7 +607,7 @@ class CleanerGUI(tk.Frame):
         columns = ("number", "file", "status", "details")
         # Keep the requested minimum compact enough that Current Activity,
         # Worker Status, and the session log all remain visible at 1080p.
-        # This table still receives all spare vertical room through expand=True.
+        # The upper split pane receives spare vertical room.
         self.file_tree = ttk.Treeview(files_frame, columns=columns, show="headings", height=8)
         self.file_tree.heading("number", text="#")
         self.file_tree.heading("file", text="File")
@@ -615,8 +624,8 @@ class CleanerGUI(tk.Frame):
         self.file_tree.pack(side="left", fill="both", expand=True)
         scroll.pack(side="right", fill="y")
 
-        activity = self._section(self, "Current Activity")
-        activity.pack(fill="x", padx=12, pady=(0, 8))
+        activity = self._section(detail_area, "Current Activity")
+        activity.pack(fill="x", pady=(0, 8))
         ttk.Label(activity, textvariable=self.activity_file, style="Activity.TLabel").pack(
             anchor="w",
         )
@@ -644,8 +653,8 @@ class CleanerGUI(tk.Frame):
         self.cancel_button = ttk.Button(controls, text="Cancel", command=self._cancel, state="disabled")
         self.cancel_button.pack(side="left", padx=8)
 
-        lower = ttk.Frame(self)
-        lower.pack(fill="x", padx=12, pady=(0, 8))
+        lower = ttk.Frame(detail_area)
+        lower.pack(fill="x", pady=(0, 8))
         lower.columnconfigure(0, weight=3)
         lower.columnconfigure(1, weight=2)
 
@@ -671,18 +680,19 @@ class CleanerGUI(tk.Frame):
             )
         summary.columnconfigure(0, weight=1)
 
-        log_frame = self._section(self, "Activity Log")
-        log_frame.pack(fill="x", padx=12, pady=(0, 8))
+        log_frame = self._section(detail_area, "Activity Log")
+        log_frame.pack(fill="both", expand=True)
         self.activity_log = tk.Text(
             log_frame, height=7, wrap="word", state="disabled")
-        self.activity_log.pack(fill="x")
-        ttk.Label(
-            self, text=f"MKVCleaner {__version__}", style="Footer.TLabel",
-        ).pack(side="bottom", anchor="e", padx=14, pady=(0, 8))
+        self.activity_log.pack(fill="both", expand=True)
+        self.log_panel = ActivityLogPanel(log_frame, self.activity_log, "Cleaner")
+        self.cleaner_panes.finish(files_frame, detail_area, self.activity_log)
 
     def apply_theme(self, mode: str) -> None:
         colors = COLORS[mode]
         self.configure(bg=colors["bg"])
+        if hasattr(self, "cleaner_panes"):
+            self.cleaner_panes.configure(background=colors["border"])
         style = ttk.Style(self)
         style.theme_use("clam")
         base = {"background": colors["bg"], "foreground": colors["text"]}
@@ -763,10 +773,7 @@ class CleanerGUI(tk.Frame):
         log = getattr(self, "activity_log", None)
         if log is None:
             return
-        log.configure(state="normal")
-        log.insert("end", text.rstrip() + "\n")
-        log.see("end")
-        log.configure(state="disabled")
+        append_log(log, text.rstrip() + "\n")
 
     def _browse(self) -> None:
         selected = filedialog.askdirectory(parent=self, title="Choose input folder")
@@ -774,7 +781,7 @@ class CleanerGUI(tk.Frame):
             self.input_var.set(selected)
 
     def _settings(self) -> None:
-        if self.running:
+        if self.running or getattr(self, "file_task_active", False):
             messagebox.showinfo("Run in Progress", "Settings can be changed after this run finishes.")
             return
         try:
@@ -803,16 +810,16 @@ class CleanerGUI(tk.Frame):
             self.config.clear_all_subtitle_forced_flags)
 
     def _set_track_name_option(self, track_type: str) -> None:
-        if self.running:
+        if self.running or getattr(self, "file_task_active", False):
             self._sync_track_name_options()
 
     def _set_default_subtitle_option(self) -> None:
-        if self.running:
+        if self.running or getattr(self, "file_task_active", False):
             self.disable_default_subtitles_var.set(
                 self.config.disable_default_subtitles_for_english_audio)
 
     def _set_subtitle_flag_option(self) -> None:
-        if self.running:
+        if self.running or getattr(self, "file_task_active", False):
             self.clear_subtitle_default_var.set(
                 self.config.clear_all_subtitle_default_flags)
             self.clear_subtitle_forced_var.set(
@@ -1145,7 +1152,7 @@ class CleanerGUI(tk.Frame):
 
     def _remove_all(self) -> None:
         """Clear every Cleaner row without deleting any media files."""
-        if self.running:
+        if self.running or getattr(self, "file_task_active", False):
             return
         paths = list(dict.fromkeys(
             (*self.row_ids, *self.queued_row_ids,
@@ -1176,7 +1183,7 @@ class CleanerGUI(tk.Frame):
             self, f"Removed {len(paths)} file(s) from the Cleaner list.")
 
     def _rename_allowed(self, paths: list[Path]) -> bool:
-        if self.running:
+        if self.running or getattr(self, "file_task_active", False):
             messagebox.showinfo(
                 "Cleaner is running", "Wait for Cleaner to finish before renaming files.",
                 parent=self)
@@ -1196,7 +1203,7 @@ class CleanerGUI(tk.Frame):
         if new_name is None or new_name == path.name:
             return
         try:
-            plan = plan_filename_replacements([path], path.name, new_name)
+            plan = plan_filename_replacements([path], path.name, new_name, check_disk=False)
             self._apply_rename_plan(plan)
         except (OSError, ValueError) as exc:
             messagebox.showerror("Cannot rename file", str(exc), parent=self)
@@ -1215,7 +1222,7 @@ class CleanerGUI(tk.Frame):
         if replacement is None:
             return
         try:
-            plan = plan_filename_replacements(paths, find_text, replacement)
+            plan = plan_filename_replacements(paths, find_text, replacement, check_disk=False)
         except ValueError as exc:
             messagebox.showerror("Cannot rename selected files", str(exc), parent=self)
             return
@@ -1234,18 +1241,32 @@ class CleanerGUI(tk.Frame):
             messagebox.showerror("Cannot rename selected files", str(exc), parent=self)
 
     def _apply_rename_plan(self, plan: dict[Path, Path]) -> None:
-        completed: list[tuple[Path, Path]] = []
-        try:
-            for source, destination in plan.items():
-                source.rename(destination)
-                completed.append((source, destination))
-        except OSError:
-            for source, destination in reversed(completed):
-                try:
-                    destination.rename(source)
-                except OSError:
-                    pass
-            raise
+        if not self._rename_allowed(list(plan)):
+            return
+        def work():
+            return execute_rename_plan(plan)
+        def finished(result, error):
+            if error:
+                messagebox.showerror("Cannot rename files", str(error), parent=self)
+                return
+            self._finish_rename(list(result.items()))
+        callback = getattr(self, "file_task_callback", None)
+        if callback:
+            self.file_task_active = True
+            def done(result, error):
+                self.file_task_active = False
+                finished(result, error)
+            try:
+                started = callback(plan, work, done)
+            except Exception:
+                self.file_task_active = False
+                raise
+            if not started:
+                self.file_task_active = False
+        else:
+            run_background(self, work, finished)
+
+    def _finish_rename(self, completed):
         for source, destination in completed:
             row = self.row_ids.pop(source, None)
             queued = False
@@ -1282,7 +1303,7 @@ class CleanerGUI(tk.Frame):
             value.set("0")
 
     def _start(self) -> None:
-        if self.running:
+        if self.running or getattr(self, "file_task_active", False):
             return
         if not self.refresh_tool_availability():
             return
@@ -1356,7 +1377,7 @@ class CleanerGUI(tk.Frame):
         *, quiet_busy: bool = False,
     ) -> bool:
         """Start one Cleaner run for explicit files received from Encoder."""
-        if self.running:
+        if self.running or getattr(self, "file_task_active", False):
             return False
         if not self.refresh_tool_availability():
             return False
@@ -1695,7 +1716,7 @@ class CleanerGUI(tk.Frame):
         self.after(100, self._drain_events)
 
     def _tick(self) -> None:
-        if self.running:
+        if self.running or getattr(self, "file_task_active", False):
             self.elapsed_text.set(f"Elapsed {_format_seconds(time.monotonic() - self.started_at)}")
         self.after(500, self._tick)
 
@@ -1769,7 +1790,7 @@ class CleanerGUI(tk.Frame):
         self.cancel_button.configure(state="disabled")
 
     def _close(self) -> None:
-        if self.running:
+        if self.running or getattr(self, "file_task_active", False):
             messagebox.showinfo(
                 "Run in Progress",
                 "Cancel the run and wait for active operations to finish before closing.",

@@ -1,3 +1,4 @@
+from worker_fixtures import install_file_worker
 import tempfile
 import threading
 import unittest
@@ -26,8 +27,7 @@ class CombinedAppTests(unittest.TestCase):
         self.assertIn('show="headings", height=8', source)
         self.assertIn('show="headings", height=3', source)
         helper = inspect.getsource(CleanerGUI._append_activity_log)
-        self.assertIn('log.configure(state="normal")', helper)
-        self.assertIn('log.configure(state="disabled")', helper)
+        self.assertIn("append_log(log,", helper)
 
     def test_background_inventory_keeps_all_tabs_accessible(self):
         cleaner = "cleaner-tab"
@@ -224,11 +224,36 @@ class CombinedAppTests(unittest.TestCase):
             "completed": "Completed",
         }[row]
         gui = SimpleNamespace(
-            table=table, _remove_rows_from_list=Mock(),
+            table=table, _all_table_rows=lambda: list(table.get_children()),
+            _remove_rows_from_list=Mock(),
             _refresh_missing_button=Mock())
         OptimizerGUI.remove_missing_files(gui)
         gui._remove_rows_from_list.assert_called_once_with(["missing"])
         gui._refresh_missing_button.assert_called_once_with()
+
+    def test_remove_missing_files_includes_hidden_rows_while_encoding(self):
+        statuses = {
+            "active": "Encoding", "waiting": "Waiting",
+            "missing": "Missing", "hidden_missing": "Missing",
+            "completed": "Completed",
+        }
+        table = Mock()
+        table.get_children.return_value = ("active", "waiting")
+        table.set.side_effect = lambda row, _column: statuses[row]
+        button = Mock()
+        gui = SimpleNamespace(
+            running=True, table=table, remove_missing_button=button,
+            _all_table_rows=lambda: list(statuses),
+            _remove_rows_from_list=Mock(), _refresh_missing_button=Mock())
+        OptimizerGUI._refresh_missing_button(gui)
+        button.configure.assert_called_once_with(state="normal")
+        OptimizerGUI.remove_missing_files(gui)
+        gui._remove_rows_from_list.assert_called_once_with(["missing", "hidden_missing"])
+
+        statuses.pop("missing")
+        statuses.pop("hidden_missing")
+        OptimizerGUI._refresh_missing_button(gui)
+        button.configure.assert_called_with(state="disabled")
 
     def test_clean_selected_button_is_removed_from_encoder_toolbar(self):
         source = inspect.getsource(OptimizerGUI._build)
@@ -493,6 +518,7 @@ class CombinedAppTests(unittest.TestCase):
             gui = SimpleNamespace(_log=Mock())
             with patch("video_optimizer.gui.messagebox.askyesno",
                        return_value=False) as confirm:
+                install_file_worker(gui)
                 OptimizerGUI._delete_backup(gui, backup)
             confirm.assert_called_once()
             self.assertTrue(backup.exists())
@@ -508,10 +534,11 @@ class CombinedAppTests(unittest.TestCase):
             gui = SimpleNamespace(_log=Mock())
             with patch("video_optimizer.gui.messagebox.askyesno",
                        return_value=True):
+                install_file_worker(gui)
                 OptimizerGUI._delete_backup(gui, backup)
             self.assertFalse(backup.exists())
             self.assertTrue(neighbor.exists())
-            gui._log.assert_called_once()
+            self.assertEqual(gui._log.call_count, 2)
 
     def test_file_table_has_right_click_and_keyboard_context_menus(self):
         source = inspect.getsource(OptimizerGUI._build)

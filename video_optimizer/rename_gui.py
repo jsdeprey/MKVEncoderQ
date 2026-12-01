@@ -1,11 +1,14 @@
 from __future__ import annotations
+from .split_view import LogSplit
+from .activity_log import ActivityLogPanel, append_log
+from .background import run_background
 
 import json
 import os
 import re
 import stat
 import uuid
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
@@ -47,6 +50,9 @@ class RenameOptions:
     numbering: bool = False
     number_start: int = 1
     number_width: int = 2
+    directory_name: bool = False
+    keep_first: int = 0
+    clean_punctuation: bool = False
 
 
 def rename_config_path() -> Path:
@@ -114,13 +120,24 @@ def transform_stem(stem: str, options: RenameOptions, index: int = 0) -> str:
     if options.numbering:
         number = options.number_start + index
         result = f"{number:0{max(1, options.number_width)}d} {result}"
+    if options.clean_punctuation:
+        result = re.sub(r"[()_,\-]+", " ", result)
+        result = re.sub(r"\s+", " ", result)
+        result = re.sub(r"\s*\.\s*", ".", result)
+        result = re.sub(r"\.{2,}", ".", result).strip(" .")
     result = result.strip()
     if options.spaces_to_dots:
         result = result.replace(" ", ".")
+    if options.clean_punctuation:
+        result = re.sub(r"\.{2,}", ".", result).strip(" .")
+    if options.keep_first > 0:
+        result = result[:options.keep_first]
     return result
 
 
 def proposed_path(path: Path, options: RenameOptions, index: int = 0) -> Path:
+    if options.directory_name:
+        options = replace(options, replacement=path.parent.name)
     return path.with_name(transform_stem(path.stem, options, index) + path.suffix)
 
 
@@ -224,6 +241,7 @@ class RenameGUI(ttk.Frame):
         self.last_rename: dict[Path, Path] = {}
         self.input_var = tk.StringVar(value=self.config_data.default_input_directory)
         self.whole_filename_var = tk.BooleanVar()
+        self.directory_name_var = tk.BooleanVar()
         self.find_var = tk.StringVar()
         self.replace_var = tk.StringVar()
         self.case_sensitive_var = tk.BooleanVar()
@@ -231,22 +249,24 @@ class RenameGUI(ttk.Frame):
         self.suffix_var = tk.StringVar()
         self.remove_start_var = tk.IntVar(value=0)
         self.remove_end_var = tk.IntVar(value=0)
+        self.keep_first_var = tk.IntVar(value=0)
         self.case_mode_var = tk.StringVar(value="Unchanged")
         self.preserve_resolution_case_var = tk.BooleanVar()
         self.normalize_episode_var = tk.BooleanVar()
         self.convert_x_var = tk.BooleanVar()
         self.spaces_to_dots_var = tk.BooleanVar()
+        self.clean_punctuation_var = tk.BooleanVar()
         self.numbering_var = tk.BooleanVar()
         self.number_start_var = tk.IntVar(value=1)
         self.number_width_var = tk.IntVar(value=2)
         self.status_var = tk.StringVar(value="Add files or a folder to begin.")
         self._build()
         for variable in (
-                self.whole_filename_var, self.find_var, self.replace_var, self.case_sensitive_var,
+                self.directory_name_var, self.whole_filename_var, self.find_var, self.replace_var, self.case_sensitive_var,
                 self.prefix_var, self.suffix_var, self.remove_start_var,
-                self.remove_end_var, self.case_mode_var,
+                self.remove_end_var, self.keep_first_var, self.case_mode_var,
                 self.preserve_resolution_case_var, self.normalize_episode_var,
-                self.convert_x_var, self.spaces_to_dots_var,
+                self.convert_x_var, self.spaces_to_dots_var, self.clean_punctuation_var,
                 self.numbering_var, self.number_start_var,
                 self.number_width_var):
             variable.trace_add("write", lambda *_args: self.refresh_preview())
@@ -266,42 +286,57 @@ class RenameGUI(ttk.Frame):
 
         controls = ttk.LabelFrame(self, text="Rename Controls", padding=8)
         controls.pack(fill="x", padx=10, pady=(0, 8))
-        ttk.Checkbutton(controls, text="Whole filename", variable=self.whole_filename_var).grid(row=0, column=0, sticky="w")
+        ttk.Label(controls, text="Source filename / Find text").grid(row=0, column=1, sticky="w", padx=4)
+        ttk.Label(controls, text="Replace with").grid(row=0, column=3, sticky="w", padx=4)
+        ttk.Checkbutton(controls, text="Whole filename", variable=self.whole_filename_var).grid(row=1, column=0, sticky="w")
         self.find_entry = ttk.Entry(controls, textvariable=self.find_var, width=24)
-        self.find_entry.grid(row=0, column=1, sticky="ew", padx=4)
+        self.find_entry.grid(row=1, column=1, sticky="ew", padx=4)
         self.whole_filename_var.trace_add("write", lambda *_: self.find_entry.configure(
             state="disabled" if self.whole_filename_var.get() else "normal"))
-        ttk.Label(controls, text="Replace with").grid(row=0, column=2, sticky="w")
-        ttk.Entry(controls, textvariable=self.replace_var, width=24).grid(row=0, column=3, sticky="ew", padx=4)
-        ttk.Checkbutton(controls, text="Case Sensitive", variable=self.case_sensitive_var).grid(row=0, column=4, padx=6)
-        ttk.Label(controls, text="Prefix").grid(row=1, column=0, sticky="w", pady=(6, 0))
-        ttk.Entry(controls, textvariable=self.prefix_var).grid(row=1, column=1, sticky="ew", padx=4, pady=(6, 0))
-        ttk.Label(controls, text="Suffix").grid(row=1, column=2, sticky="w", pady=(6, 0))
-        ttk.Entry(controls, textvariable=self.suffix_var).grid(row=1, column=3, sticky="ew", padx=4, pady=(6, 0))
-        ttk.Label(controls, text="Remove from beginning").grid(row=2, column=0, sticky="w", pady=(6, 0))
-        ttk.Spinbox(controls, from_=0, to=999, textvariable=self.remove_start_var, width=7).grid(row=2, column=1, sticky="w", padx=4, pady=(6, 0))
-        ttk.Label(controls, text="Remove from end").grid(row=2, column=2, sticky="w", pady=(6, 0))
-        ttk.Spinbox(controls, from_=0, to=999, textvariable=self.remove_end_var, width=7).grid(row=2, column=3, sticky="w", padx=4, pady=(6, 0))
-        ttk.Label(controls, text="Case conversion").grid(row=3, column=0, sticky="w", pady=(6, 0))
+        ttk.Checkbutton(controls, text="Directory name", variable=self.directory_name_var).grid(row=1, column=2, sticky="w")
+        self.replace_entry = ttk.Entry(controls, textvariable=self.replace_var, width=24)
+        self.replace_entry.grid(row=1, column=3, sticky="ew", padx=4)
+        self.directory_name_var.trace_add("write", lambda *_: self.replace_entry.configure(
+            state="disabled" if self.directory_name_var.get() else "normal"))
+        ttk.Checkbutton(controls, text="Case Sensitive", variable=self.case_sensitive_var).grid(row=1, column=4, padx=6)
+        ttk.Label(controls, text="Prefix").grid(row=2, column=0, sticky="w", pady=(6, 0))
+        ttk.Entry(controls, textvariable=self.prefix_var).grid(row=2, column=1, sticky="ew", padx=4, pady=(6, 0))
+        ttk.Label(controls, text="Suffix").grid(row=2, column=2, sticky="w", pady=(6, 0))
+        ttk.Entry(controls, textvariable=self.suffix_var).grid(row=2, column=3, sticky="ew", padx=4, pady=(6, 0))
+        ttk.Label(controls, text="Remove from beginning").grid(row=3, column=0, sticky="w", pady=(6, 0))
+        ttk.Spinbox(controls, from_=0, to=999, textvariable=self.remove_start_var, width=7).grid(row=3, column=1, sticky="w", padx=4, pady=(6, 0))
+        ttk.Label(controls, text="Remove from end").grid(row=3, column=2, sticky="w", pady=(6, 0))
+        ttk.Spinbox(controls, from_=0, to=999, textvariable=self.remove_end_var, width=7).grid(row=3, column=3, sticky="w", padx=4, pady=(6, 0))
+        keep_first_frame = ttk.Frame(controls)
+        keep_first_frame.grid(row=3, column=4, sticky="w", padx=6, pady=(6, 0))
+        ttk.Label(keep_first_frame, text="Keep first").pack(side="left")
+        ttk.Spinbox(keep_first_frame, from_=0, to=999, textvariable=self.keep_first_var,
+                    width=7).pack(side="left", padx=4)
+        ttk.Label(keep_first_frame, text="characters (0 = off)").pack(side="left")
+        ttk.Label(controls, text="Case conversion").grid(row=4, column=0, sticky="w", pady=(6, 0))
         ttk.Combobox(controls, textvariable=self.case_mode_var, state="readonly",
-                     values=("Unchanged", "lowercase", "UPPERCASE", "Title Case"), width=18).grid(row=3, column=1, sticky="w", padx=4, pady=(6, 0))
-        ttk.Checkbutton(controls, text="Normalize S01E01", variable=self.normalize_episode_var).grid(row=3, column=2, sticky="w", pady=(6, 0))
-        ttk.Checkbutton(controls, text="Convert 1x02 to S01E02", variable=self.convert_x_var).grid(row=3, column=3, sticky="w", pady=(6, 0))
+                     values=("Unchanged", "lowercase", "UPPERCASE", "Title Case"), width=18).grid(row=4, column=1, sticky="w", padx=4, pady=(6, 0))
+        ttk.Checkbutton(controls, text="Normalize S01E01", variable=self.normalize_episode_var).grid(row=4, column=2, sticky="w", pady=(6, 0))
+        ttk.Checkbutton(controls, text="Convert 1x02 to S01E02", variable=self.convert_x_var).grid(row=4, column=3, sticky="w", pady=(6, 0))
         ttk.Checkbutton(
             controls, text="Keep 720p / 1080p / 2160p unchanged",
             variable=self.preserve_resolution_case_var,
-        ).grid(row=3, column=4, sticky="w", padx=6, pady=(6, 0))
-        ttk.Checkbutton(controls, text="Sequential numbering", variable=self.numbering_var).grid(row=4, column=0, sticky="w", pady=(6, 0))
+        ).grid(row=4, column=4, sticky="w", padx=6, pady=(6, 0))
+        ttk.Checkbutton(controls, text="Sequential numbering", variable=self.numbering_var).grid(row=5, column=0, sticky="w", pady=(6, 0))
         number_frame = ttk.Frame(controls)
-        number_frame.grid(row=4, column=1, columnspan=2, sticky="w", pady=(6, 0))
+        number_frame.grid(row=5, column=1, columnspan=2, sticky="w", pady=(6, 0))
         ttk.Label(number_frame, text="Start").pack(side="left")
         ttk.Spinbox(number_frame, from_=0, to=99999, textvariable=self.number_start_var, width=6).pack(side="left", padx=4)
         ttk.Label(number_frame, text="Digits").pack(side="left", padx=(8, 0))
         ttk.Spinbox(number_frame, from_=1, to=8, textvariable=self.number_width_var, width=4).pack(side="left", padx=4)
         ttk.Checkbutton(
             controls, text="Spaces to dots", variable=self.spaces_to_dots_var
-        ).grid(row=4, column=3, sticky="w", pady=(6, 0))
-        ttk.Button(controls, text="Reset Rename Controls", command=self.reset_controls).grid(row=4, column=4, sticky="e", padx=6, pady=(6, 0))
+        ).grid(row=5, column=3, sticky="w", pady=(6, 0))
+        ttk.Button(controls, text="Reset Rename Controls", command=self.reset_controls).grid(row=5, column=4, sticky="e", padx=6, pady=(6, 0))
+        ttk.Checkbutton(
+            controls, text="Clean punctuation: ( ) , _ - and repeated dots",
+            variable=self.clean_punctuation_var,
+        ).grid(row=6, column=2, columnspan=3, sticky="w", pady=(6, 0))
         controls.columnconfigure(1, weight=1)
         controls.columnconfigure(3, weight=1)
 
@@ -325,8 +360,14 @@ class RenameGUI(ttk.Frame):
         ttk.Button(combined_area, text="Rename Checked / Reset Controls / Remove All",
                    command=self.rename_reset_remove_all).pack(anchor="center", padx=8)
 
+        ttk.Label(self, textvariable=self.status_var, relief="sunken", anchor="w").pack(fill="x", side="bottom")
+        self.rename_panes = LogSplit(self)
+        self.rename_panes.pack(fill="both", expand=True, padx=10, pady=(0, 6))
+        list_frame = ttk.Frame(self.rename_panes)
+        list_frame.rowconfigure(0, weight=1)
+        list_frame.columnconfigure(0, weight=1)
         columns = ("checked", "current", "proposed", "path", "status")
-        self.table = ttk.Treeview(self, columns=columns, show="headings", height=17, selectmode="extended")
+        self.table = ttk.Treeview(list_frame, columns=columns, show="headings", height=4, selectmode="extended")
         for key, label, width in (
                 ("checked", "Rename", 75), ("current", "Current Filename", 260),
                 ("proposed", "Proposed Filename", 260), ("path", "Path", 360),
@@ -351,9 +392,13 @@ class RenameGUI(ttk.Frame):
         self.context_menu.add_separator()
         self.context_menu.add_command(
             label="Remove Selected from List", command=self.remove_selected)
-        self.table.pack(fill="both", expand=True, padx=10)
-        log_frame = ttk.LabelFrame(self, text="Activity Log", padding=8)
-        log_frame.pack(fill="x", padx=10, pady=(8, 6))
+        self.table.grid(row=0, column=0, sticky="nsew")
+        vertical = ttk.Scrollbar(list_frame, orient="vertical", command=self.table.yview)
+        horizontal = ttk.Scrollbar(list_frame, orient="horizontal", command=self.table.xview)
+        self.table.configure(yscrollcommand=vertical.set, xscrollcommand=horizontal.set)
+        vertical.grid(row=0, column=1, sticky="ns")
+        horizontal.grid(row=1, column=0, sticky="ew")
+        log_frame = ttk.LabelFrame(self.rename_panes, text="Activity Log", padding=8)
         self.activity_log = tk.Text(
             log_frame, height=7, wrap="word", state="disabled")
         background = ttk.Style(self).lookup("Treeview", "fieldbackground") or "#202020"
@@ -362,8 +407,9 @@ class RenameGUI(ttk.Frame):
         self.activity_log.configure(
             background=background, foreground=foreground,
             insertbackground=foreground, selectbackground=selected)
-        self.activity_log.pack(fill="x")
-        ttk.Label(self, textvariable=self.status_var, relief="sunken", anchor="w").pack(fill="x", side="bottom")
+        self.activity_log.pack(fill="both", expand=True)
+        self.log_panel = ActivityLogPanel(log_frame, self.activity_log, "Rename")
+        self.rename_panes.finish(list_frame, log_frame, self.activity_log)
 
     def _append_activity_log(self, text: str) -> None:
         """Append one copyable entry to the Rename tab's session log."""
@@ -371,10 +417,7 @@ class RenameGUI(ttk.Frame):
         log = getattr(self, "activity_log", None)
         if log is None:
             return
-        log.configure(state="normal")
-        log.insert("end", text.rstrip() + "\n")
-        log.see("end")
-        log.configure(state="disabled")
+        append_log(log, text.rstrip() + "\n")
 
     def options(self) -> RenameOptions:
         def integer(variable: tk.IntVar, default: int) -> int:
@@ -384,14 +427,17 @@ class RenameGUI(ttk.Frame):
                 return default
         return RenameOptions(
             whole_filename=(self.whole_filename_var.get() if hasattr(self, "whole_filename_var") else False),
+            directory_name=(self.directory_name_var.get() if hasattr(self, "directory_name_var") else False),
             find=self.find_var.get(), replacement=self.replace_var.get(),
             case_sensitive=self.case_sensitive_var.get(), prefix=self.prefix_var.get(),
             suffix=self.suffix_var.get(), remove_start=max(0, integer(self.remove_start_var, 0)),
             remove_end=max(0, integer(self.remove_end_var, 0)),
+            keep_first=max(0, integer(self.keep_first_var, 0)) if hasattr(self, "keep_first_var") else 0,
             case_mode=self.case_mode_var.get(), normalize_episode=self.normalize_episode_var.get(),
             preserve_resolution_case=self.preserve_resolution_case_var.get(),
             convert_x_format=self.convert_x_var.get(),
             spaces_to_dots=self.spaces_to_dots_var.get(),
+            clean_punctuation=(self.clean_punctuation_var.get() if hasattr(self, "clean_punctuation_var") else False),
             numbering=self.numbering_var.get(),
             number_start=integer(self.number_start_var, 1),
             number_width=max(1, integer(self.number_width_var, 2)),
@@ -574,6 +620,8 @@ class RenameGUI(ttk.Frame):
         self.refresh_preview()
 
     def remove_selected(self) -> None:
+        if getattr(self, "file_task_active", False):
+            return
         removed = len(self.table.selection())
         for iid in self.table.selection():
             self.paths.pop(iid, None)
@@ -593,6 +641,8 @@ class RenameGUI(ttk.Frame):
             RenameGUI._append_activity_log(self, f"Removed {len(checked)} checked file(s).")
 
     def remove_all(self) -> None:
+        if getattr(self, "file_task_active", False):
+            return
         removed = len(self.table.get_children())
         for iid in self.table.get_children():
             self.paths.pop(iid, None)
@@ -602,6 +652,12 @@ class RenameGUI(ttk.Frame):
             RenameGUI._append_activity_log(self, f"Removed all {removed} file(s).")
 
     def reset_controls(self) -> None:
+        if hasattr(self, "clean_punctuation_var"):
+            self.clean_punctuation_var.set(False)
+        if hasattr(self, "keep_first_var"):
+            self.keep_first_var.set(0)
+        if hasattr(self, "directory_name_var"):
+            self.directory_name_var.set(False)
         if hasattr(self, "whole_filename_var"):
             self.whole_filename_var.set(False)
         self.find_var.set(""); self.replace_var.set("")
@@ -625,11 +681,10 @@ class RenameGUI(ttk.Frame):
         if not checked:
             messagebox.showinfo("Rename Files", "Check one or more files first.", parent=self)
             return
-        completed = self._apply_paths(checked)
-        if completed is None:
-            return
-        self.reset_controls()
-        self.remove_all()
+        def finished():
+            self.reset_controls()
+            self.remove_all()
+        self._apply_paths(checked, on_success=finished)
 
     def apply_selected_rename(self) -> None:
         """Rename only the focused/highlighted row, independent of checkboxes."""
@@ -643,7 +698,9 @@ class RenameGUI(ttk.Frame):
             return
         self._apply_paths([path])
 
-    def _apply_paths(self, paths: list[Path]) -> dict[Path, Path] | None:
+    def _apply_paths(self, paths: list[Path], on_success=None) -> None:
+        if getattr(self, "file_task_active", False):
+            return
         busy = [(path, self.busy_callback(path)[1]) for path in paths
                 if self.busy_callback(path)[0]]
         available = [path for path in paths if path not in {item[0] for item in busy}]
@@ -671,36 +728,50 @@ class RenameGUI(ttk.Frame):
         preview = "\n".join(f"{old.name}  →  {new.name}" for old, new in list(changed.items())[:15])
         if len(changed) > 15:
             preview += f"\n…and {len(changed) - 15} more"
-        try:
-            companions = (self.companion_plan_callback(changed)
-                          if self.companion_plan_callback else {})
-            validate_rename_plan({**changed, **companions})
-        except ValueError as exc:
-            write_log("rename", f"Rename validation failed: {exc}")
-            messagebox.showerror("Cannot rename files", str(exc), parent=self)
-            return
         if not messagebox.askyesno("Confirm Rename", f"Rename {len(changed)} file(s)?\n\n{preview}", parent=self):
             return
-        try:
-            completed_all = execute_rename_plan({**changed, **companions})
+        def work():
+            companions = (self.companion_plan_callback(changed)
+                          if self.companion_plan_callback else {})
+            return execute_rename_plan({**changed, **companions})
+        def finished(completed_all, error):
+            if error:
+                messagebox.showerror("Rename failed", str(error), parent=self)
+                return
             completed = {old: completed_all[old] for old in changed}
             if self.renamed_callback:
                 self.renamed_callback(completed_all)
-        except (OSError, ValueError) as exc:
-            write_log("rename", f"Rename failed: {exc}")
-            messagebox.showerror("Rename failed", str(exc), parent=self)
-            return
-        for old, new in completed_all.items():
-            write_log("rename", f"Rename transaction: {old} -> {new}")
-        self.last_rename = completed
-        self.last_rename_all = completed_all
-        self.undo_button.configure(state="normal")
-        self._replace_paths(completed)
-        self.status_var.set(f"Renamed {len(completed)} file(s).")
-        for old, new in completed.items():
-            RenameGUI._append_activity_log(
-                self, f"Renamed: {old.name} → {new.name}")
-        return completed if not busy else None
+            self.last_rename = completed
+            self.last_rename_all = completed_all
+            self.undo_button.configure(state="normal")
+            self._replace_paths(completed)
+            self.status_var.set(f"Renamed {len(completed)} file(s).")
+            for old, new in completed_all.items():
+                write_log("rename", f"Renamed: {old} -> {new}")
+                RenameGUI._append_activity_log(self, f"Renamed: {old.name} → {new.name}")
+            if on_success and not busy:
+                on_success()
+        self._run_file_task(changed, work, finished)
+
+    def _run_file_task(self, mapping, work, finished):
+        callback = getattr(self, "file_task_callback", None)
+        if callback:
+            self.file_task_active = True
+            def done(result, error):
+                self.file_task_active = False
+                try:
+                    finished(result, error)
+                finally:
+                    self.after_idle(self.refresh_preview)
+            try:
+                started = callback(mapping, work, done)
+            except Exception:
+                self.file_task_active = False
+                raise
+            if not started:
+                self.file_task_active = False
+            return started
+        return run_background(self, work, finished)
 
     def _replace_paths(self, mapping: dict[Path, Path]) -> None:
         records: list[tuple[int, str, Path]] = []
@@ -725,40 +796,33 @@ class RenameGUI(ttk.Frame):
         self.refresh_preview()
 
     def undo(self) -> None:
-        if not self.last_rename:
+        if not self.last_rename or getattr(self, "file_task_active", False):
             return
         reverse = {new: old for old, new in self.last_rename.items()}
-        try:
-            recorded = getattr(self, "last_rename_all", None)
-            companions = ({new: old for old, new in recorded.items() if old not in self.last_rename}
-                          if recorded is not None else
-                          (self.companion_plan_callback(reverse) if self.companion_plan_callback else {}))
-            validate_rename_plan({**reverse, **companions})
-        except ValueError as exc:
-            write_log("rename", f"Undo validation failed: {exc}")
-            messagebox.showerror("Cannot undo rename", str(exc), parent=self)
-            return
-        if any(self.busy_callback(path)[0] for path in {**reverse, **companions}):
+        recorded = getattr(self, "last_rename_all", None)
+        if recorded is not None:
+            plan = {new: old for old, new in recorded.items()}
+        else:
+            plan = reverse
+        if any(self.busy_callback(path)[0] for path in plan):
             messagebox.showwarning("Cannot undo rename", "One or more renamed files are currently busy.", parent=self)
             return
-        try:
-            completed_all = execute_rename_plan({**reverse, **companions})
-            completed = {old: completed_all[old] for old in reverse}
+        def work():
+            return execute_rename_plan(plan)
+        def finished(completed_all, error):
+            if error:
+                messagebox.showerror("Undo failed", str(error), parent=self)
+                return
             if self.renamed_callback:
                 self.renamed_callback(completed_all)
-        except OSError as exc:
-            write_log("rename", f"Undo failed: {exc}")
-            messagebox.showerror("Undo failed", str(exc), parent=self)
-            return
-        for old, new in completed_all.items():
-            write_log("rename", f"Undo transaction: {old} -> {new}")
-        self._replace_paths(completed)
-        self.last_rename = {}
-        self.undo_button.configure(state="disabled")
-        self.status_var.set(f"Restored {len(completed)} filename(s).")
-        for old, new in completed.items():
-            RenameGUI._append_activity_log(
-                self, f"Undo: {old.name} → {new.name}")
+            self._replace_paths(reverse)
+            self.last_rename = {}
+            self.last_rename_all = {}
+            self.undo_button.configure(state="disabled")
+            self.status_var.set(f"Restored {len(reverse)} filename(s).")
+            for old, new in completed_all.items():
+                RenameGUI._append_activity_log(self, f"Undo: {old.name} → {new.name}")
+        self._run_file_task(plan, work, finished)
 
     def settings(self) -> None:
         dialog = tk.Toplevel(self)

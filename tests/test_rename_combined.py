@@ -8,7 +8,7 @@ class CombinedRenameTests(unittest.TestCase):
     def test_success_orders_rename_reset_clear(self):
         events = []
         ui = SimpleNamespace(checked_paths=lambda: [Path("old.mkv")],
-            _apply_paths=lambda paths: events.append("rename") or {paths[0]: Path("new.mkv")},
+            _apply_paths=lambda paths, on_success: (events.append("rename"), on_success()),
             reset_controls=lambda: events.append("reset"), remove_all=lambda: events.append("clear"))
         RenameGUI.rename_reset_remove_all(ui)
         self.assertEqual(events, ["rename", "reset", "clear"])

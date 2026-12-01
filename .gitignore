@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+build/
+dist/
+*.spec
+logs/
+temp/
+input/
+output/
+config.json
+cleaner_config.json
+rename_config.json
+media_inspection_cache.json
+*.zip

@@ -1,7 +1,7 @@
-MKV ENCODER Q 6.0.8
+MKV ENCODER Q 6.0.21
 
-Version 6.0.8 adds group dragging and folder moves in the Encoder list.
-See RELEASE_NOTES_6.0.8.md for details.
+Version 6.0.21 adds draggable file-list/log dividers to Cleaner and Rename too.
+See RELEASE_NOTES_6.0.21.md for details.
 =================
 
 Created by Jeff Deprey.

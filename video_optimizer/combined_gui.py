@@ -80,7 +80,7 @@ class CleanCoordinator:
             return
         normalized = {
             os.path.normcase(str(Path(source).resolve())): (source, output)
-            for source, output in completed_outputs.items()
+            for source, output in dict(completed_outputs).items()
         }
         for pending_source in waiting:
             match = normalized.get(os.path.normcase(str(pending_source.resolve())))
@@ -199,11 +199,13 @@ class CombinedApp(RootWindow):
             rename_request_callback=self.send_to_rename,
             rename_directory_callback=self.send_directory_to_rename,
         )
+        self.cleaner.file_task_callback = self.rename_file_task
         self.cleaner.pack(fill="both", expand=True)
         self.renamer = RenameGUI(
             rename_tab, busy_callback=self.rename_busy,
             renamed_callback=self.paths_renamed,
             companion_plan_callback=self.rename_companion_plan)
+        self.renamer.file_task_callback = self.rename_file_task
         self.renamer.pack(fill="both", expand=True)
         self.notebook = notebook
         self.encoder_tab = encoder_tab
@@ -337,6 +339,26 @@ class CombinedApp(RootWindow):
         self.cleaner.paths_renamed(mapping)
         self.cleaner.sync_external_queue(self.clean_coordinator.visible_snapshot())
 
+    def rename_file_task(self, mapping, work, finished):
+        # Reserve original/output/backup names before starting filesystem work.
+        suffix = load_config(None).backup_suffix
+        paths = set(mapping) | set(mapping.values())
+        reserved = set(paths)
+        completed = dict(self.encoder.completed_outputs)
+        for old, new in mapping.items():
+            source = next((src for src, output in completed.items() if output == old), old)
+            destination = new.with_suffix(source.suffix)
+            reserved.update({source, destination, source.with_name(source.name + suffix),
+                             destination.with_name(destination.name + suffix)})
+        for path in list(paths):
+            source = next((old for old, output in completed.items() if output == path), path)
+            reserved.add(source)
+            reserved.add(source.with_name(source.name + suffix))
+            if self.rename_busy(path)[0]:
+                messagebox.showinfo("File busy", "One of these files is currently in use.", parent=self)
+                return False
+        return self.encoder._start_file_task(reserved, work, finished)
+
     def rename_companion_plan(self, mapping: dict[Path, Path]) -> dict[Path, Path]:
         """Rename an existing Encoder backup alongside its current video."""
         suffix = load_config(None).backup_suffix
@@ -345,7 +367,7 @@ class CombinedApp(RootWindow):
             getattr(self, "encoder", None), "completed_outputs", {})
         for old, new in mapping.items():
             backup_source = next(
-                (source for source, output in completed_outputs.items()
+                (source for source, output in dict(completed_outputs).items()
                  if Path(output) == Path(old)),
                 old,
             )
@@ -368,7 +390,7 @@ class CombinedApp(RootWindow):
             tracked.update(self.encoder.live.completed)
         tracked.update(self.encoder.completed_outputs)
         tracked.update(self.encoder.completed_outputs.values())
-        conflicts = [path.resolve() for path in paths if path.resolve() in tracked]
+        conflicts = [Path(path) for path in paths if Path(path) in tracked]
         if conflicts:
             names = ", ".join(path.name for path in conflicts[:3])
             if len(conflicts) > 3:
@@ -485,7 +507,8 @@ class CombinedApp(RootWindow):
                     self.clean_coordinator.ready.extendleft(reversed(unique))
 
     def close(self) -> None:
-        if self.encoder.has_active_work() or (self.cleaner and self.cleaner.running):
+        if (self.encoder.has_active_work() or getattr(getattr(self, "renamer", None), "file_task_active", False)
+                or (self.cleaner and (self.cleaner.running or getattr(self.cleaner, "file_task_active", False)))):
             messagebox.showinfo(
                 "Work in progress",
                 "Wait for active sampling, encoding, or cleaning to finish, "

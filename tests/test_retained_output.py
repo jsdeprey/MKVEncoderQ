@@ -1,3 +1,4 @@
+from worker_fixtures import install_file_worker
 import os
 import queue
 import stat
@@ -77,6 +78,7 @@ class RetainedOutputTests(unittest.TestCase):
         self.assertEqual(self.source.read_bytes(), b"encoded movie")
         self.assertFalse(self.retained.exists())
         self.assertEqual(outcome.backup, self.backup)
+        self.assertEqual(outcome.audio_streams, len(self.after.audios))
         self.assertIn("+10.000s", note)
 
     def test_accept_mp4_to_separate_output(self):
@@ -188,6 +190,7 @@ class RetainedOutputTests(unittest.TestCase):
             gui.live = None
             gui.retained_action_paths = {}
             gui._reserve_retained_action = lambda *args: OptimizerGUI._reserve_retained_action(gui, *args)
+            install_file_worker(gui)
             OptimizerGUI._delete_retained(gui, self.source)
         self.assertFalse(self.retained.exists())
         self.assertEqual(self.source.read_bytes(), b"original movie")
@@ -201,6 +204,7 @@ class RetainedOutputTests(unittest.TestCase):
             gui.live = None
             gui.retained_action_paths = {}
             gui._reserve_retained_action = lambda *args: OptimizerGUI._reserve_retained_action(gui, *args)
+            install_file_worker(gui)
             OptimizerGUI._delete_retained(gui, self.source)
         error.assert_called_once()
         self.assertEqual(self.source.read_bytes(), b"original movie")

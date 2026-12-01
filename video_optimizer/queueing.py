@@ -84,6 +84,8 @@ class LiveQueue:
                     # every child repeats a remote lookup for large NAS trees.
                     path = Path(raw_path)
                     discovered.add(path)
+                    if path in self.retained_reserved:
+                        continue
                     if self.allowed_paths is not None and path not in self.allowed_paths:
                         continue
                     if path in self.completed:
@@ -189,6 +191,8 @@ class LiveQueue:
                    for source, output in (existence_paths or {}).items()}
         with self._lock:
             for path, item in self.items.items():
+                if path in self.retained_reserved:
+                    continue
                 actual_path = tracked.get(path, path)
                 if item.status == "Missing":
                     if actual_path.is_file():
@@ -228,6 +232,8 @@ class LiveQueue:
           discovered = {path.resolve() for path in paths}
           for path in paths:
             path = path.resolve()
+            if path in self.retained_reserved:
+                continue
             if self.allowed_paths is not None and path not in self.allowed_paths:
                 continue
             if path in self.completed:
@@ -284,6 +290,8 @@ class LiveQueue:
           tracked = {source.resolve(): output.resolve()
                      for source, output in (existence_paths or {}).items()}
           for path, item in self.items.items():
+            if path in self.retained_reserved:
+                continue
             actual_path = tracked.get(path, path)
             if item.status == "Missing":
                 if actual_path.is_file():

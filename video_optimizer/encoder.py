@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import time
 import logging
 import os
 import re
@@ -149,7 +150,7 @@ def accept_retained_output(source: Path, retained: Path, output: Path,
             f"original preserved at {backup}{warning}")
     write_log("encoder", note)
     logging.info(note)
-    return EncodeOutcome(source, output, backup, original.size, output.stat().st_size), note
+    return EncodeOutcome(source, output, backup, original.size, output.stat().st_size, audio_streams=len(encoded.audios)), note
 
 def _passthrough_set(config: Config) -> set[str]:
     # ffprobe reports both DTS and DTS-HD tracks as codec_name=dts.
@@ -210,6 +211,7 @@ class EncodeOutcome:
     bytes_before: int
     bytes_after: int
     warnings: tuple[str, ...] = ()
+    audio_streams: int | None = None
 
 
 def _resolution_setting(width: int, height: int, settings: dict[str, float]) -> float:
@@ -429,6 +431,8 @@ def _run_handbrake_with_progress(command: list[str], duration: float, label: str
         Thread(target=monitor_pause, daemon=True).start()
     try:
         assert process.stdout is not None
+        last_size_check = float("-inf")
+        size = 0.0
         for raw_line in process.stdout:
             line = raw_line.strip()
             if line:
@@ -442,7 +446,12 @@ def _run_handbrake_with_progress(command: list[str], duration: float, label: str
                 if pause_status and was_paused and not pause.pause_confirmed:
                     pause_status(False)
                 percent, fps, average, eta = match.groups()
-                size = output.stat().st_size / 1_048_576 if output.exists() else 0.0
+                if time.monotonic() - last_size_check >= 1.0:
+                    try:
+                        size = output.stat().st_size / 1_048_576
+                    except OSError:
+                        size = 0.0
+                    last_size_check = time.monotonic()
                 if progress:
                     progress(float(percent),
                              f"{fps} fps · {size:.1f} MiB · ETA {eta}")
@@ -563,4 +572,4 @@ def encode(media: MediaInfo, root: Path, output_root: Path, config: Config, back
     remove_record(temporary)
     write_log("encoder", f"Committed verified output: {output}; backup: {backup_path if backup else 'none'}")
     return EncodeOutcome(source, output, backup_path if backup else None,
-                         media.size, output.stat().st_size, warnings)
+                         media.size, output.stat().st_size, warnings, len(encoded.audios))

@@ -1,3 +1,4 @@
+from worker_fixtures import install_file_worker
 import queue
 import inspect
 import tempfile
@@ -128,6 +129,7 @@ class DisplayTests(unittest.TestCase):
 
             with patch("video_optimizer.gui.messagebox.askyesno", return_value=True), patch(
                     "video_optimizer.gui.messagebox.showwarning") as warning:
+                install_file_worker(gui)
                 OptimizerGUI._delete_backups(gui, [
                     (first_backup, first_source),
                     (second_backup, second_source),
@@ -467,10 +469,10 @@ class DisplayTests(unittest.TestCase):
             self.assertIn(f'id="{heading_id}"', guide)
 
     def test_click_columns_follow_the_displayed_column_order(self):
-        self.assertEqual(_display_column_number("action"), "#11")
-        self.assertEqual(_display_column_number("backup"), "#12")
-        self.assertEqual(_display_column_number("selected"), "#13")
-        self.assertEqual(_display_column_number("force"), "#14")
+        self.assertEqual(_display_column_number("action"), "#12")
+        self.assertEqual(_display_column_number("backup"), "#13")
+        self.assertEqual(_display_column_number("selected"), "#14")
+        self.assertEqual(_display_column_number("force"), "#15")
 
     def test_requested_clickable_column_order(self):
         self.assertLess(ENCODER_DISPLAY_COLUMNS.index("action"),

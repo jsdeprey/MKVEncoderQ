@@ -1,7 +1,16 @@
-# MKV Encoder Q 6.0.8
+# MKV Encoder Q 6.0.21
 
-Version 6.0.8 adds group dragging and folder moves in the Encoder list.
-See RELEASE_NOTES_6.0.8.md for details.
+[Downloads and release notes](https://github.com/jsdeprey/MKVEncoderQ/releases/tag/v6.0.21)
+
+Version 6 includes **Play Both - Compare** for reviewing original and encoded videos.
+Recent updates add resizable file-list/log panels on all tabs, expandable logs with
+Follow log, live session statistics, background file operations, audio stream counts,
+and new Rename controls. Filtered Encoder rows retain their visibility and order
+after renaming. Persistent corrupt files have bounded inspection retries.
+
+See [the release summary](GITHUB_RELEASE_6.0.21.md) and
+[6.0.21 notes](RELEASE_NOTES_6.0.21.md). 502 automated tests pass;
+Windows GUI/playback testing remains necessary.
 
 Created by Jeff Deprey.
 

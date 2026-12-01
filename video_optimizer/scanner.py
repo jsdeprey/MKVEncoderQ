@@ -23,7 +23,8 @@ def discover(root: Path, backup_name: str, excluded_root: Path | None = None) ->
                 relative_parts = path.relative_to(root).parts
             except ValueError:
                 continue
-            if backup_name not in relative_parts and ".video-optimizer-" not in path.name:
+            if (backup_name not in relative_parts and ".video-optimizer-" not in path.name
+                    and not path.name.startswith("mkvencoderq-rename-")):
                 yield path
 
 
@@ -84,7 +85,8 @@ def discover_inventory(
                 relative_parts = path.relative_to(root).parts
             except ValueError:
                 continue
-            if backup_name not in relative_parts and ".video-optimizer-" not in path.name:
+            if (backup_name not in relative_parts and ".video-optimizer-" not in path.name
+                    and not path.name.startswith("mkvencoderq-rename-")):
                 if metadata:
                     try:
                         stat = entry.stat(follow_symlinks=False)
