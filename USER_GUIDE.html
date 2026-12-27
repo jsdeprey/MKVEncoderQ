@@ -25,6 +25,7 @@
   <link rel="stylesheet" href="USER_GUIDE.css" />
 </head>
 <body>
+<h2 id="required-programs">Required binaries — install these first</h2><p><strong>External tools are not bundled.</strong> Install the tools needed for the features you use.</p><table><thead><tr><th>Feature</th><th>Required binaries</th></tr></thead><tbody><tr><td>Inspect media</td><td>ffprobe.exe</td></tr><tr><td>Sample and encode</td><td>HandBrakeCLI.exe and ffprobe.exe</td></tr><tr><td>Clean MKV metadata</td><td>mkvmerge.exe and mkvpropedit.exe (MKVToolNix)</td></tr><tr><td>Clean MP4 metadata (6.0.22+)</td><td><strong>ffmpeg.exe AND ffprobe.exe</strong></td></tr><tr><td>Play Both – Compare</td><td>Installed VLC media player</td></tr><tr><td>Rename files or folders</td><td>No external binary</td></tr></tbody></table><p>In v6.0.22, Cleaner also checks MKVToolNix availability before starting a cleanup run.</p><p>For MP4 cleanup, copy <strong>both ffmpeg.exe and ffprobe.exe</strong> beside MKVEncoderQ.exe, or add them to Windows PATH. ffprobe reads files; ffmpeg writes the cleaned MP4. Having ffprobe alone is not enough. Missing ffmpeg does not prevent encoding or MKV cleanup.</p><p>Cleaner → Settings → Tools → Test Detection reports Found/Missing status for MKVToolNix, ffmpeg and ffprobe. Encoder Settings → Watching &amp; tools also lists ffmpeg for MP4 cleanup only.</p><p>Downloads: <a href="https://handbrake.fr/downloads2.php">HandBrakeCLI</a> · <a href="https://ffmpeg.org/download.html#build-windows">FFmpeg Windows builds (includes ffmpeg and ffprobe)</a> · <a href="https://mkvtoolnix.download/downloads.html">MKVToolNix</a> · <a href="https://www.videolan.org/vlc/">VLC</a>.</p>
 <header id="title-block-header">
 <h1 class="title">MKV Encoder Q User Guide</h1>
 </header>
@@ -42,40 +43,6 @@ batch filename changes.</li>
 <p>Each tab has its own input folder, settings, queue, and controls. The
 Encoder and Cleaner may work at the same time. Files sent from Encoder
 to Cleaner wait when their encoded output is not ready yet.</p>
-<h2 id="required-programs">Required programs</h2>
-<p>The application expects these external command-line programs:</p>
-<table>
-<colgroup>
-<col style="width: 50%" />
-<col style="width: 50%" />
-</colgroup>
-<thead>
-<tr class="header">
-<th>Feature</th>
-<th>Required program</th>
-</tr>
-</thead>
-<tbody>
-<tr class="odd">
-<td>Inspect media</td>
-<td><code>ffprobe.exe</code></td>
-</tr>
-<tr class="even">
-<td>Sample and encode video</td>
-<td><code>HandBrakeCLI.exe</code></td>
-</tr>
-<tr class="odd">
-<td>Clean MKV files</td>
-<td><code>mkvmerge.exe</code> and <code>mkvpropedit.exe</code> from
-MKVToolNix</td>
-</tr>
-</tbody>
-</table>
-<p><code>HandBrakeCLI.exe</code> and <code>ffprobe.exe</code> may be
-copied beside <code>MKVEncoderQ.exe</code> or configured in Encoder
-Settings. The Cleaner can find a normal MKVToolNix installation or use a
-configured folder. A missing MKVToolNix installation disables Cleaner
-features without disabling Encoder or Rename.</p>
 <h2 id="encoder-workflow">Encoder workflow</h2>
 <ol type="1">
 <li>Choose an input folder or use the configured default.</li>

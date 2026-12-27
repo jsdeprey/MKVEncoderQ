@@ -1,4 +1,17 @@
-MKV ENCODER Q 6.0.21
+MKV ENCODER Q 6.0.22 (test build)
+
+REQUIRED BINARIES (not bundled)
+- Inspection: ffprobe.exe
+- Video encoding: HandBrakeCLI.exe + ffprobe.exe
+- MKV cleanup: mkvmerge.exe + mkvpropedit.exe (MKVToolNix)
+- MP4 cleanup (6.0.22+): ffmpeg.exe + ffprobe.exe
+- Play Both - Compare: installed VLC
+- Rename: no external binaries
+
+Copy BOTH ffmpeg.exe and ffprobe.exe beside MKVEncoderQ.exe or add both to PATH.
+ffprobe only reads; ffmpeg writes cleaned MP4s. ffprobe alone cannot clean MP4 metadata.
+Cleaner Settings > Tools > Test Detection lists Found/Missing status for all four Cleaner tools.
+FFmpeg downloads: https://ffmpeg.org/download.html#build-windows
 
 Version 6.0.21 adds draggable file-list/log dividers to Cleaner and Rename too.
 See RELEASE_NOTES_6.0.21.md for details.

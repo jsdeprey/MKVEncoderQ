@@ -25,6 +25,7 @@ from mkvcleaner_core.scanner import scan_iter
 from mkvcleaner_core.workers import process_files
 from video_optimizer import __version__
 from video_optimizer.drop import expand_dropped_paths
+from video_optimizer.tools import resolve_program
 from video_optimizer.gui import _moved_row_order
 
 
@@ -296,7 +297,11 @@ class SettingsDialog(tk.Toplevel):
             tools,
             text=(
                 "MKVCleaner uses mkvmerge.exe and mkvpropedit.exe from this folder. "
-                "Both programs are included with MKVToolNix. Leave blank for automatic detection."
+                "Both programs are included with MKVToolNix. Leave blank for automatic detection.\n\n"
+                "MP4 metadata cleanup additionally requires ffmpeg.exe AND ffprobe.exe. "
+                "They are separate programs included in Windows FFmpeg build packages. "
+                "Copy both beside MKVEncoderQ.exe or add them to Windows PATH. "
+                "They are not bundled with this application. Missing FFmpeg tools do not prevent MKV cleanup."
             ),
             wraplength=540,
         ).grid(row=1, column=0, columnspan=3, sticky="w", padx=6, pady=(10, 6))
@@ -308,6 +313,10 @@ class SettingsDialog(tk.Toplevel):
         ttk.Button(
             tool_buttons, text="Download MKVToolNix…",
             command=lambda: webbrowser.open("https://mkvtoolnix.download/downloads.html"),
+        ).pack(side="left", padx=(8, 0))
+        ttk.Button(
+            tool_buttons, text="Download FFmpeg (includes ffprobe)…",
+            command=lambda: webbrowser.open("https://ffmpeg.org/download.html#build-windows"),
         ).pack(side="left", padx=(8, 0))
         ttk.Label(tools, textvariable=self.tool_status, wraplength=540).grid(
             row=3, column=0, columnspan=3, sticky="w", padx=6, pady=8)
@@ -351,37 +360,27 @@ class SettingsDialog(tk.Toplevel):
             )
 
     def _test_tools(self) -> None:
-        try:
-            mkvmerge = locate_mkvmerge(str(self.vars["mkvmerge_path"].get()).strip() or None)
-            mkvpropedit = locate_mkvpropedit(mkvmerge)
-            merge_version = (run_tool([str(mkvmerge), "--version"]).stdout.splitlines() or ["Found"])[0]
-            edit_version = (run_tool([str(mkvpropedit), "--version"]).stdout.splitlines() or ["Found"])[0]
-            messagebox.showinfo(
-                "MKVToolNix Found",
-                f"mkvmerge:\n{mkvmerge}\n{merge_version}\n\n"
-                f"mkvpropedit:\n{mkvpropedit}\n{edit_version}\n\nStatus: Both programs found",
-                parent=self,
-            )
-        except Exception as exc:
-            messagebox.showerror("MKVToolNix Not Found", str(exc), parent=self)
         self._update_tool_status()
+        messagebox.showinfo("Cleaner required tools", self.tool_status.get(), parent=self)
 
     def _update_tool_status(self) -> None:
+        lines = ["MKV cleanup — MKVToolNix required:"]
         try:
             mkvmerge = locate_mkvmerge(
                 str(self.vars["mkvmerge_path"].get()).strip() or None)
+            lines.append(f"mkvmerge.exe: Found — {mkvmerge}")
             try:
-                mkvpropedit = locate_mkvpropedit(mkvmerge)
-                propedit_status = f"Found — {mkvpropedit}"
+                propedit = locate_mkvpropedit(mkvmerge)
+                lines.append(f"mkvpropedit.exe: Found — {propedit}")
             except Exception:
-                propedit_status = "Not Found"
-            self.tool_status.set(
-                f"mkvmerge.exe: Found — {mkvmerge}\n"
-                f"mkvpropedit.exe: {propedit_status}")
+                lines.append("mkvpropedit.exe: Missing")
         except Exception:
-            self.tool_status.set(
-                "mkvmerge.exe: Not Found\n"
-                "mkvpropedit.exe: Not Found")
+            lines += ["mkvmerge.exe: Missing", "mkvpropedit.exe: Missing"]
+        lines.append("\nMP4 metadata cleanup — BOTH required:")
+        for name in ("ffmpeg", "ffprobe"):
+            program = resolve_program(name)
+            lines.append(f"{name}.exe: " + (f"Found — {program}" if program else "Missing — required for MP4 cleanup"))
+        self.tool_status.set("\n".join(lines))
 
     def _open_json(self) -> None:
         try:

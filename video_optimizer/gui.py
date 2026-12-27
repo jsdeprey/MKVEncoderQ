@@ -686,7 +686,9 @@ class SettingsDialog(tk.Toplevel):
             text=(
                 "HandBrakeCLI.exe is the separate HandBrake command-line program. "
                 "ffprobe.exe is included in Windows FFmpeg build packages. You may "
-                "copy both EXE files beside MKVEncoderQ.exe or select their paths above."
+                "copy both EXE files beside MKVEncoderQ.exe or select their paths above. "
+                "MP4 cleanup in Cleaner also requires ffmpeg.exe from the same FFmpeg package; "
+                "copy it beside MKVEncoderQ.exe or add it to PATH. It is not required for encoding."
             ),
             wraplength=610,
         ).grid(row=5, column=0, columnspan=3, sticky="w", padx=8, pady=(6, 2))
@@ -743,6 +745,8 @@ class SettingsDialog(tk.Toplevel):
             f"HandBrakeCLI: {'Found — ' + handbrake if handbrake else 'Not Found'}",
             f"ffprobe: {'Found — ' + ffprobe if ffprobe else 'Not Found'}",
         ]
+        ffmpeg = resolve_program("ffmpeg")
+        lines.append(f"ffmpeg.exe (MP4 cleanup only): {'Found — ' + ffmpeg if ffmpeg else 'Missing — needed only for MP4 cleanup'}")
         self.tool_status.set("\n".join(lines))
 
     def _save(self) -> None:

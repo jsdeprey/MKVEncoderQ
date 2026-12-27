@@ -1,5 +1,26 @@
 # MKV Encoder Q 6.0.22 (test build)
 
+## Required binaries — install these first
+
+External tools are **not bundled**. Requirements depend on the feature you use:
+
+| Feature | Required binaries |
+|---|---|
+| Inspect videos | `ffprobe.exe` |
+| Sample and encode videos | `HandBrakeCLI.exe` **and** `ffprobe.exe` |
+| Clean MKV metadata | `mkvmerge.exe` **and** `mkvpropedit.exe` (MKVToolNix) |
+| Clean MP4 metadata (6.0.22+) | `ffmpeg.exe` **and** `ffprobe.exe` |
+| Play Both – Compare | Installed VLC media player |
+| Rename files or folders | No external binary |
+
+In v6.0.22, Cleaner also checks MKVToolNix availability before starting a cleanup run.
+
+For MP4 cleanup, copy **both `ffmpeg.exe` and `ffprobe.exe`** from a Windows FFmpeg build beside `MKVEncoderQ.exe`, or add them to Windows `PATH`. ffprobe only reads files; ffmpeg writes the cleaned MP4. Having ffprobe alone is not enough. Missing ffmpeg does not prevent encoding or MKV cleanup.
+
+Use **Cleaner → Settings → Tools → Test Detection** to check MKVToolNix, FFmpeg and ffprobe. Encoder Settings → Watching & tools also lists ffmpeg as required for MP4 cleanup only. MKVToolNix may use its normal installation or a configured folder; Encoder Settings can configure HandBrakeCLI and the Encoder's ffprobe path.
+
+Downloads: [HandBrakeCLI](https://handbrake.fr/downloads2.php), [FFmpeg Windows builds](https://ffmpeg.org/download.html#build-windows), [MKVToolNix](https://mkvtoolnix.download/downloads.html), [VLC](https://www.videolan.org/vlc/).
+
 [Downloads and release notes](https://github.com/jsdeprey/MKVEncoderQ/releases/tag/v6.0.21)
 
 Version 6 includes **Play Both - Compare** for reviewing original and encoded videos.
@@ -853,7 +874,8 @@ verification from invalid Windows GUI console handles.
 - Python 3.10 or newer when running from source
 - `HandBrakeCLI.exe` for sample and final encodes
 - `ffprobe.exe` for inspection and verification
-- `mkvmerge.exe` and `mkvpropedit.exe` for Cleaner operations
+- `mkvmerge.exe` and `mkvpropedit.exe` for MKV Cleaner operations
+- `ffmpeg.exe` and `ffprobe.exe` for MP4 cleanup (6.0.22+)
 
 Place the required programs beside `MKVEncoderQ.exe`, choose their locations
 in the appropriate tab's Settings window, install them normally, or add them
@@ -866,7 +888,7 @@ application is separate; download the official command-line version if
 Source runs require `psutil` for the pause hotkey and `tkinterdnd2` for Windows
 file/folder drops (`pip install -r requirements.txt`). `build.bat` bundles the
 Python application and these dependencies into one `MKVEncoderQ.exe`;
-HandBrakeCLI, ffprobe, and MKVToolNix remain external programs.
+HandBrakeCLI, ffmpeg, ffprobe, and MKVToolNix remain external programs.
 
 ## Quick start
 
