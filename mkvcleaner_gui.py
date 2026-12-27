@@ -505,6 +505,7 @@ class CleanerGUI(tk.Frame):
             value=self.config.clear_all_subtitle_default_flags)
         self.clear_subtitle_forced_var = tk.BooleanVar(
             value=self.config.clear_all_subtitle_forced_flags)
+        self.include_mp4_var = tk.BooleanVar(value=False)
         self.summary_vars = {
             key: tk.StringVar(value="0")
             for key in ("Found", "Inspected", "Cleaned", "Skipped", "Failed")
@@ -585,6 +586,16 @@ class CleanerGUI(tk.Frame):
             subtitle_flags,
             text="Applies to every subtitle track for this run.",
             style="Muted.TLabel").pack(side="left", padx=(18, 0))
+
+        mp4_options = ttk.Frame(self, padding=(12, 0, 12, 8))
+        mp4_options.pack(fill="x")
+        self.include_mp4_check = ttk.Checkbutton(
+            mp4_options, text="Include MP4 files — remove descriptive metadata",
+            variable=self.include_mp4_var)
+        self.include_mp4_check.pack(side="left")
+        self.run_option_checks.append(self.include_mp4_check)
+        ttk.Label(mp4_options, text="FFmpeg stream copy; rewrites the file without re-encoding. Uses Cleaner backup setting.",
+                  style="Muted.TLabel").pack(side="left", padx=(18, 0))
 
         ttk.Label(
             self, text=f"MKVCleaner {__version__}", style="Footer.TLabel",
@@ -829,6 +840,8 @@ class CleanerGUI(tk.Frame):
         """Apply main-page track-name choices without changing saved defaults."""
         return replace(
             config,
+            include_mp4=(getattr(self, "include_mp4_var", None).get()
+                         if getattr(self, "include_mp4_var", None) is not None else False),
             remove_video_track_names=self.remove_video_names_var.get(),
             remove_audio_track_names=self.remove_audio_names_var.get(),
             remove_subtitle_track_names=self.remove_subtitle_names_var.get(),
@@ -895,9 +908,13 @@ class CleanerGUI(tk.Frame):
                 self.queued_row_ids[path] = self.file_tree.insert(
                     "", "end", values=values, tags=(tag,))
 
+    def _eligible_extensions(self) -> set[str]:
+        variable = getattr(self, "include_mp4_var", None)
+        return {".mkv", ".mp4"} if variable is not None and variable.get() else {".mkv"}
+
     def add_dropped_paths(self, dropped: list[str | Path]) -> int:
         """Queue Explorer-dropped MKV files or folders for the next run."""
-        entries = expand_dropped_paths(dropped, {".mkv"})
+        entries = expand_dropped_paths(dropped, CleanerGUI._eligible_extensions(self))
         added = 0
         for path, _source_root in entries:
             if path in self.dropped_queue or path in self.external_queue:
@@ -930,7 +947,7 @@ class CleanerGUI(tk.Frame):
 
     def _clean_selected_list(self) -> None:
         paths = [path for path in self._selected_paths()
-                 if path.suffix.lower() == ".mkv" and path.is_file()]
+                 if path.suffix.lower() in CleanerGUI._eligible_extensions(self) and path.is_file()]
         if not paths:
             messagebox.showinfo(
                 "Clean Selected",
@@ -944,14 +961,14 @@ class CleanerGUI(tk.Frame):
         seen: set[Path] = set()
         for path in (*self.row_ids, *self.queued_row_ids):
             resolved = path.resolve()
-            if (resolved not in seen and resolved.suffix.lower() == ".mkv"
+            if (resolved not in seen and resolved.suffix.lower() in CleanerGUI._eligible_extensions(self)
                     and resolved.is_file()):
                 seen.add(resolved)
                 paths.append(resolved)
         if not paths:
             messagebox.showinfo(
                 "Clean All",
-                "There are no currently available MKV files in the Cleaner "
+                "There are no currently available eligible files in the Cleaner "
                 "list. Files waiting for an encode output will remain queued.",
                 parent=self)
             return
@@ -1353,7 +1370,7 @@ class CleanerGUI(tk.Frame):
         self.run_event.set()
         self.stop_event.clear()
         self.started_at = time.monotonic()
-        self.activity_file.set("Discovering MKV files")
+        self.activity_file.set("Discovering media files")
         self.activity_action.set("Scanning the selected folder…")
         self.counter_text.set("Discovering • 0 found")
         self.progress_text.set("Scanning…")
@@ -1385,7 +1402,7 @@ class CleanerGUI(tk.Frame):
         seen: set[Path] = set()
         for path in paths:
             resolved = path.expanduser().resolve()
-            if resolved.suffix.lower() == ".mkv" and resolved.is_file() and resolved not in seen:
+            if resolved.suffix.lower() in ({".mkv", ".mp4"} if run_config is not None and run_config.include_mp4 else CleanerGUI._eligible_extensions(self)) and resolved.is_file() and resolved not in seen:
                 seen.add(resolved)
                 unique.append(resolved)
         if not unique:
@@ -1449,6 +1466,7 @@ class CleanerGUI(tk.Frame):
         try:
             for media in scan_iter(
                 input_path, config.recursive, self.run_event, self.stop_event,
+                include_mp4=config.include_mp4,
             ):
                 files.append(media)
                 batch.append(media)
@@ -1461,7 +1479,7 @@ class CleanerGUI(tk.Frame):
             if self.stop_event.is_set():
                 return
             if not files:
-                raise ValueError("No eligible MKV files were found.")
+                raise ValueError("No eligible media files were found. Enable Include MP4 files to include MP4s.")
             self.events.put(("folder_ready", files, mkvmerge, config, logger))
         except Exception as exc:
             self.events.put(("fatal", str(exc)))
@@ -1656,7 +1674,9 @@ class CleanerGUI(tk.Frame):
             if media.status == "Cleaned":
                 detail = (
                     "Metadata cleaned in place with mkvpropedit"
-                    if media.cleaning_method == "mkvpropedit" else "Cleaned with mkvmerge"
+                    if media.cleaning_method == "mkvpropedit" else (
+                        "MP4 descriptive metadata removed with FFmpeg (stream copy)"
+                        if media.cleaning_method == "ffmpeg" else "Cleaned with mkvmerge")
                 )
                 if media.preflight_changes:
                     detail = " • ".join(media.preflight_changes) + " — " + detail

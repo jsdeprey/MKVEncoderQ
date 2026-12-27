@@ -2347,7 +2347,7 @@ class OptimizerGUI(tk.Frame):
         """Discover while idle; never probe, sample, or encode from this path."""
         if schedule_next:
             self.after(1000, self._idle_scan_tick)
-        if (self.running
+        if (self.running or getattr(self, "file_task_active", False)
                 or any(thread is not None and thread.is_alive()
                        for thread in (self.idle_discovery, self.worker, self.watcher))):
             return
@@ -2982,10 +2982,14 @@ class OptimizerGUI(tk.Frame):
                 for row in selected_rows) else "disabled")
         if status == "Completed" or backup_path.is_file():
             selected_backups = []
+            revert_sources = []
             seen_backups: set[Path] = set()
             for _row, selected_path, selected_values in selected_data:
                 if OptimizerGUI._retained_path_busy(self, selected_path):
                     continue
+                if (str(selected_values[3]) == "Completed"
+                        and _backup_path(selected_path, config.backup_suffix).is_file()):
+                    revert_sources.append(selected_path)
                 selected_backup = self._existing_backup(selected_path, config)
                 if (selected_backup not in seen_backups
                         and selected_backup.is_file()):
@@ -2993,10 +2997,10 @@ class OptimizerGUI(tk.Frame):
                     seen_backups.add(selected_backup)
             menu.add_separator()
             menu.add_command(
-                label="Revert to Backup...",
-                command=lambda: self._revert_to_backup(path),
-                state="normal" if status == "Completed" and _backup_path(
-                    path, config.backup_suffix).is_file() else "disabled")
+                label=("Revert to Backup..." if len(revert_sources) <= 1
+                       else f"Revert {len(revert_sources)} Files to Backup..."),
+                command=lambda sources=revert_sources: self._revert_backups(sources),
+                state="normal" if revert_sources else "disabled")
             menu.add_command(
                 label=("Delete Backup File..." if len(selected_backups) <= 1
                        else f"Delete {len(selected_backups)} Backup Files..."),
@@ -3278,7 +3282,9 @@ class OptimizerGUI(tk.Frame):
         source_mapping = _logical_rename_mapping(
             resolved, self.completed_outputs, displayed_paths)
         if self.live is not None:
-            self.live.rename_paths(source_mapping)
+            # Migrate physical output history as well as logical source rows.
+            # Generated outputs may be completed without having a table row.
+            self.live.rename_paths({**resolved, **source_mapping})
         if self.reanalyze_target in source_mapping:
             self.reanalyze_target = source_mapping[self.reanalyze_target]
         self.reanalyze_preserve = {
@@ -3300,7 +3306,7 @@ class OptimizerGUI(tk.Frame):
                 for path, value in values.items()
             })
         self.dropped_entries = {
-            source_mapping.get(path, path): source_mapping.get(root, root)
+            source_mapping.get(path, path): resolved.get(root, source_mapping.get(root, root))
             for path, root in self.dropped_entries.items()}
         self.deleted_backups = {
             source_mapping.get(path, path) for path in self.deleted_backups}
@@ -3840,6 +3846,61 @@ class OptimizerGUI(tk.Frame):
             OptimizerGUI._set_audio_count(self, source, result)
         self._start_file_task({source, output, backup}, work, finished)
 
+    def _revert_backups(self, sources: list[Path]) -> None:
+        """Restore selected completed files with one confirmation and worker."""
+        sources = list(dict.fromkeys(map(Path, sources)))
+        if not sources:
+            return
+        if len(sources) == 1:
+            self._revert_to_backup(sources[0])
+            return
+        config = getattr(self, "run_config", None) or load_config(None)
+        entries = [(source, self.completed_outputs.get(source, source),
+                    _backup_path(source, config.backup_suffix)) for source in sources]
+        names = "\n".join(str(source) for source in sources[:12])
+        if len(sources) > 12:
+            names += f"\n…and {len(sources) - 12} more"
+        if not messagebox.askyesno(
+                "Revert selected files to backup",
+                f"Restore {len(entries)} selected original files from their backups?\n\n"
+                f"{names}\n\nTheir encoded outputs will be permanently removed.\n"
+                "This cannot be undone by MKV Encoder Q.", parent=self):
+            return
+
+        def work():
+            restored, failed = [], []
+            for source, output, backup in entries:
+                try:
+                    _restore_backup_transaction(source, output, backup)
+                except OSError as error:
+                    failed.append((source, str(error)))
+                    continue
+                try:
+                    count = inspect_media(source, resolve_program(config.ffprobe)).audio_streams
+                except Exception:
+                    count = None
+                restored.append((source, output, backup, count))
+            return restored, failed
+
+        def finished(result, error):
+            if error:
+                messagebox.showerror("Could not restore backups", str(error), parent=self)
+                return
+            restored, failed = result
+            for source, output, backup, count in restored:
+                self._finish_revert(source, output, backup)
+                OptimizerGUI._set_audio_count(self, source, count)
+            self._log(f"Backup revert complete: restored {len(restored)}, failed {len(failed)}.")
+            if failed:
+                details = "\n".join(f"{path}: {reason}" for path, reason in failed[:8])
+                messagebox.showwarning(
+                    "Some backups could not be restored",
+                    f"Restored {len(restored)} of {len(entries)} files.\n\n{details}", parent=self)
+
+        paths = {path for entry in entries for path in entry}
+        if self._start_file_task(paths, work, finished):
+            self._log(f"Restoring {len(entries)} original file(s) from backup…")
+
     def _finish_revert(self, source, output, backup):
         stats = getattr(self, "session_stats", None)
         if stats:
@@ -3855,6 +3916,8 @@ class OptimizerGUI(tk.Frame):
         if self.table.exists(iid):
             values = list(self.table.item(iid, "values"))
             values[1] = _force_text(False)
+            values[2] = OptimizerGUI._marked_filename(self, source)
+            values[11] = str(source.parent)
             values[3] = "Reverted"
             values[4] = "—"
             values[5] = "—"
@@ -4057,7 +4120,8 @@ class OptimizerGUI(tk.Frame):
                 or (pending_queue is not None and not pending_queue.empty()))
 
     def start(self) -> None:
-        if self.running or getattr(self, "retained_action_paths", {}):
+        if (self.running or getattr(self, "file_task_active", False)
+                or getattr(self, "retained_action_paths", {})):
             return
         if OptimizerGUI._cleanup_enabled(self):
             messagebox.showinfo("Cleanup view", "Turn off Cleanup to start encoding.", parent=self)

@@ -1,4 +1,4 @@
-# MKV Encoder Q 6.0.21
+# MKV Encoder Q 6.0.22 (test build)
 
 [Downloads and release notes](https://github.com/jsdeprey/MKVEncoderQ/releases/tag/v6.0.21)
 
@@ -28,6 +28,8 @@ MKV Encoder Q 6.0.21. Click a screenshot to view it at full size.
 ### Rename
 
 [![Rename tab](screenshots/rename.png)](screenshots/rename.png)
+
+Version 6.0.22 adds folder rename mode and dots-to-spaces, optional MP4 metadata cleanup, batch backup reverts, and rename/revert state fixes. See [6.0.22 notes](RELEASE_NOTES_6.0.22.md).
 
 Created by Jeff Deprey.
 

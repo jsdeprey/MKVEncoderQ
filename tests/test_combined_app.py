@@ -173,8 +173,8 @@ class CombinedAppTests(unittest.TestCase):
 
     def test_completed_context_menu_offers_single_file_backup_revert(self):
         source = inspect.getsource(OptimizerGUI._open_file_menu)
-        self.assertIn('label="Revert to Backup..."', source)
-        self.assertIn('command=lambda: self._revert_to_backup(path)', source)
+        self.assertIn('"Revert to Backup..."', source)
+        self.assertIn('self._revert_backups(sources)', source)
 
     def test_revert_same_name_mkv_restores_backup_and_removes_encode(self):
         with tempfile.TemporaryDirectory() as directory:

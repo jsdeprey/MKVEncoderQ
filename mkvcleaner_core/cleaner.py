@@ -75,7 +75,7 @@ def can_use_mkvpropedit(media: MediaFile, config: CleanerConfig) -> bool:
     tags while deliberately preserving global tags requires the mkvmerge
     fallback because mkvpropedit needs per-track tag selectors.
     """
-    if not media.clean_reasons:
+    if media.path.suffix.lower() != ".mkv" or not media.clean_reasons:
         return False
     track_tags_only_limitation = (
         config.remove_track_tags

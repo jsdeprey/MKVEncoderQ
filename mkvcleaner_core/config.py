@@ -11,6 +11,7 @@ class CleanerConfig:
     default_input_directory: str = ""
     inspection_mode: str = "stream"
     recursive: bool = True
+    include_mp4: bool = False
     keep_backup: bool = False
     verify_output: bool = True
     preserve_timestamps: bool = True

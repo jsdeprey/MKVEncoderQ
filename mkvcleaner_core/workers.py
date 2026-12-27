@@ -41,6 +41,9 @@ def ensure_cleaner_writable(media: MediaFile) -> bool:
 
 
 def inspect_one(media: MediaFile, mkvmerge: Path, config: CleanerConfig) -> MediaFile:
+    if media.path.suffix.lower() == ".mp4":
+        from .mp4 import inspect_mp4
+        return inspect_mp4(media, config)
     inspect_for_cleaning(media, mkvmerge, config)
     return media
 
@@ -64,7 +67,10 @@ def clean_inspected(
         if ensure_cleaner_writable(media) and phase_callback:
             phase_callback("Cleared read-only attribute")
 
-        if can_use_mkvpropedit(media, config):
+        if media.path.suffix.lower() == ".mp4":
+            from .mp4 import clean_mp4
+            clean_mp4(media, config, phase_callback)
+        elif can_use_mkvpropedit(media, config):
             clean_in_place(media, mkvmerge, config, phase_callback)
         else:
             if phase_callback:

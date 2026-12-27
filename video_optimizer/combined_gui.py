@@ -10,7 +10,8 @@ from tkinter import messagebox, ttk
 from . import __version__
 from .config import load_config
 from .gui import OptimizerGUI
-from .rename_gui import RenameGUI
+from .rename_gui import RenameGUI, plan_folder_batch, execute_folder_batch
+from .background import run_background
 from .scanner import VIDEO_EXTENSIONS
 from mkvcleaner_gui import CleanerGUI
 
@@ -206,6 +207,7 @@ class CombinedApp(RootWindow):
             renamed_callback=self.paths_renamed,
             companion_plan_callback=self.rename_companion_plan)
         self.renamer.file_task_callback = self.rename_file_task
+        self.renamer.folder_rename_callback = self.rename_folder_task
         self.renamer.pack(fill="both", expand=True)
         self.notebook = notebook
         self.encoder_tab = encoder_tab
@@ -358,6 +360,61 @@ class CombinedApp(RootWindow):
                 messagebox.showinfo("File busy", "One of these files is currently in use.", parent=self)
                 return False
         return self.encoder._start_file_task(reserved, work, finished)
+
+    def rename_folder_task(self, plan, finished):
+        """Plan off Tk, reserve descendants, rename once, then migrate all tabs."""
+        encoder = self.encoder
+        def busy():
+            return (encoder.running or getattr(encoder, "start_pending", False)
+                    or encoder.directory_discovery_active
+                    or encoder._inspection_work_pending()
+                    or self.cleaner.running or getattr(self.cleaner, "file_task_active", False)
+                    or bool(getattr(encoder, "retained_action_paths", {})))
+        if busy():
+            messagebox.showinfo("Folder is busy", "Stop Encoder and wait for inventory, inspection and Cleaner work to finish before renaming a folder.", parent=self)
+            return False
+        tracked = set(self.renamer.paths.values())
+        for owner, names in ((encoder, ("completed_outputs", "inspection_results", "file_selection",
+                                       "discovered_backup_paths", "retained_failed_outputs")),
+                             (self.cleaner, ("row_ids", "queued_row_ids", "external_queue", "dropped_queue"))):
+            for name in names:
+                values = getattr(owner, name, {})
+                tracked.update(values)
+                tracked.update(value for value in values.values() if isinstance(value, Path))
+        tracked.update(Path(row) for row in encoder._all_table_rows())
+        if encoder.live:
+            tracked.update(item.path for item in encoder.live.snapshot())
+            tracked.update(encoder.live.completed)
+        for owner in (encoder, self.cleaner, self.renamer):
+            current = owner.input_var.get()
+            if current:
+                tracked.add(Path(current))
+
+        def planned(mapping, error):
+            if error:
+                finished(None, error)
+                return
+            if busy():
+                finished(None, RuntimeError('Folder work started while preparing the rename; try again when idle.'))
+                return
+            def work():
+                execute_folder_batch(plan)
+                return mapping
+            def renamed(result, error):
+                if not error:
+                    for owner in (encoder, self.cleaner):
+                        current = owner.input_var.get()
+                        if current and Path(current) in mapping:
+                            owner.input_var.set(str(mapping[Path(current)]))
+                    if encoder.live:
+                        encoder.live.root = mapping.get(encoder.live.root, encoder.live.root)
+                        encoder.live.excluded_root = mapping.get(encoder.live.excluded_root, encoder.live.excluded_root)
+                    if encoder.last_idle_scan_root in mapping:
+                        encoder.last_idle_scan_root = mapping[encoder.last_idle_scan_root]
+                finished(result, error)
+            if not encoder._start_file_task(set(mapping) | set(mapping.values()), work, renamed):
+                finished(None, RuntimeError('Folder rename could not reserve its files.'))
+        return run_background(encoder, lambda: plan_folder_batch(plan, tracked), planned)
 
     def rename_companion_plan(self, mapping: dict[Path, Path]) -> dict[Path, Path]:
         """Rename an existing Encoder backup alongside its current video."""

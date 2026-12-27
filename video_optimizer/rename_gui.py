@@ -47,6 +47,7 @@ class RenameOptions:
     normalize_episode: bool = False
     convert_x_format: bool = False
     spaces_to_dots: bool = False
+    dots_to_spaces: bool = False
     numbering: bool = False
     number_start: int = 1
     number_width: int = 2
@@ -73,6 +74,57 @@ def load_rename_config(path: Path | None = None) -> RenameConfig:
 def save_rename_config(config: RenameConfig, path: Path | None = None) -> None:
     path = path or rename_config_path()
     path.write_text(json.dumps(asdict(config), indent=2) + "\n", encoding="utf-8")
+
+
+def folder_rename_plan(folder: Path, destination: Path, tracked=()) -> dict[Path, Path]:
+    """Enumerate all descendants in the worker, including backups and logical rows."""
+    name = destination.name
+    if (folder == folder.parent or folder.parent != destination.parent
+            or not name or name in {'.', '..'} or name.endswith((' ', '.'))
+            or any(c in INVALID_WINDOWS_CHARS or ord(c) < 32 for c in name)
+            or name.split('.')[0].upper() in RESERVED_WINDOWS_NAMES):
+        raise ValueError('Choose a valid folder name in the same parent directory.')
+    if folder.is_symlink() or not folder.is_dir():
+        raise ValueError('The selected folder must be an existing directory, not a link.')
+    if destination.exists():
+        raise FileExistsError(f'Destination already exists: {destination}')
+    paths = {folder, *folder.rglob('*'), *map(Path, tracked)}
+    return {path: destination / path.relative_to(folder) for path in paths
+            if path.is_relative_to(folder)}
+
+
+def plan_folder_batch(plan: dict[Path, Path], tracked=()) -> dict[Path, Path]:
+    sources = list(plan)
+    if any(a != b and a.is_relative_to(b) for a in sources for b in sources):
+        raise ValueError('Rename parent and nested folders in separate operations.')
+    destinations = [str(p).casefold() for p in plan.values()]
+    if len(set(destinations)) != len(destinations):
+        raise ValueError('More than one folder would have the same destination.')
+    mapping = {}
+    for folder, destination in plan.items():
+        mapping.update(folder_rename_plan(folder, destination, tracked))
+    return mapping
+
+
+def execute_folder_batch(plan: dict[Path, Path]) -> None:
+    moved = []
+    try:
+        for folder, destination in plan.items():
+            if destination.exists():
+                raise FileExistsError(f'Destination already exists: {destination}')
+            folder.rename(destination)
+            moved.append((folder, destination))
+    except OSError as original_error:
+        rollback_errors = []
+        for folder, destination in reversed(moved):
+            try:
+                destination.rename(folder)
+            except OSError as error:
+                rollback_errors.append(f'{destination} → {folder}: {error}')
+        if rollback_errors:
+            raise RuntimeError(f'Folder rename failed: {original_error}. Rollback incomplete: '
+                               + '; '.join(rollback_errors)) from original_error
+        raise
 
 
 def transform_stem(stem: str, options: RenameOptions, index: int = 0) -> str:
@@ -126,7 +178,9 @@ def transform_stem(stem: str, options: RenameOptions, index: int = 0) -> str:
         result = re.sub(r"\s*\.\s*", ".", result)
         result = re.sub(r"\.{2,}", ".", result).strip(" .")
     result = result.strip()
-    if options.spaces_to_dots:
+    if options.dots_to_spaces:
+        result = re.sub(r"\s+", " ", result.replace(".", " ")).strip()
+    elif options.spaces_to_dots:
         result = result.replace(" ", ".")
     if options.clean_punctuation:
         result = re.sub(r"\.{2,}", ".", result).strip(" .")
@@ -237,6 +291,8 @@ class RenameGUI(ttk.Frame):
             self.config_data = load_rename_config()
         except (OSError, ValueError, json.JSONDecodeError):
             self.config_data = RenameConfig()
+        self.folder_mode_var = tk.BooleanVar(value=False)
+        self._last_folder_mode = False
         self.paths: dict[str, Path] = {}
         self.last_rename: dict[Path, Path] = {}
         self.input_var = tk.StringVar(value=self.config_data.default_input_directory)
@@ -255,6 +311,7 @@ class RenameGUI(ttk.Frame):
         self.normalize_episode_var = tk.BooleanVar()
         self.convert_x_var = tk.BooleanVar()
         self.spaces_to_dots_var = tk.BooleanVar()
+        self.dots_to_spaces_var = tk.BooleanVar()
         self.clean_punctuation_var = tk.BooleanVar()
         self.numbering_var = tk.BooleanVar()
         self.number_start_var = tk.IntVar(value=1)
@@ -266,7 +323,7 @@ class RenameGUI(ttk.Frame):
                 self.prefix_var, self.suffix_var, self.remove_start_var,
                 self.remove_end_var, self.keep_first_var, self.case_mode_var,
                 self.preserve_resolution_case_var, self.normalize_episode_var,
-                self.convert_x_var, self.spaces_to_dots_var, self.clean_punctuation_var,
+                self.convert_x_var, self.spaces_to_dots_var, self.dots_to_spaces_var, self.clean_punctuation_var,
                 self.numbering_var, self.number_start_var,
                 self.number_width_var):
             variable.trace_add("write", lambda *_args: self.refresh_preview())
@@ -284,16 +341,26 @@ class RenameGUI(ttk.Frame):
         ttk.Button(top, text="Settings", command=self.settings).grid(row=0, column=7, padx=3)
         top.columnconfigure(1, weight=1)
 
+        target = ttk.Frame(self)
+        target.pack(fill="x", padx=10, pady=(0, 6))
+        ttk.Label(target, text="Working on:").pack(side="left")
+        ttk.Radiobutton(target, text="Filenames", variable=self.folder_mode_var,
+                        value=False, command=self._rename_mode_changed).pack(side="left", padx=8)
+        ttk.Radiobutton(target, text="Folder names", variable=self.folder_mode_var,
+                        value=True, command=self._rename_mode_changed).pack(side="left")
+        ttk.Label(target, text="Folder mode renames each checked video's containing folder once.").pack(side="left", padx=16)
         controls = ttk.LabelFrame(self, text="Rename Controls", padding=8)
         controls.pack(fill="x", padx=10, pady=(0, 8))
         ttk.Label(controls, text="Source filename / Find text").grid(row=0, column=1, sticky="w", padx=4)
         ttk.Label(controls, text="Replace with").grid(row=0, column=3, sticky="w", padx=4)
-        ttk.Checkbutton(controls, text="Whole filename", variable=self.whole_filename_var).grid(row=1, column=0, sticky="w")
+        self.whole_name_check = ttk.Checkbutton(controls, text="Whole filename", variable=self.whole_filename_var)
+        self.whole_name_check.grid(row=1, column=0, sticky="w")
         self.find_entry = ttk.Entry(controls, textvariable=self.find_var, width=24)
         self.find_entry.grid(row=1, column=1, sticky="ew", padx=4)
         self.whole_filename_var.trace_add("write", lambda *_: self.find_entry.configure(
             state="disabled" if self.whole_filename_var.get() else "normal"))
-        ttk.Checkbutton(controls, text="Directory name", variable=self.directory_name_var).grid(row=1, column=2, sticky="w")
+        self.directory_name_check = ttk.Checkbutton(controls, text="Directory name", variable=self.directory_name_var)
+        self.directory_name_check.grid(row=1, column=2, sticky="w")
         self.replace_entry = ttk.Entry(controls, textvariable=self.replace_var, width=24)
         self.replace_entry.grid(row=1, column=3, sticky="ew", padx=4)
         self.directory_name_var.trace_add("write", lambda *_: self.replace_entry.configure(
@@ -329,9 +396,12 @@ class RenameGUI(ttk.Frame):
         ttk.Spinbox(number_frame, from_=0, to=99999, textvariable=self.number_start_var, width=6).pack(side="left", padx=4)
         ttk.Label(number_frame, text="Digits").pack(side="left", padx=(8, 0))
         ttk.Spinbox(number_frame, from_=1, to=8, textvariable=self.number_width_var, width=4).pack(side="left", padx=4)
-        ttk.Checkbutton(
-            controls, text="Spaces to dots", variable=self.spaces_to_dots_var
-        ).grid(row=5, column=3, sticky="w", pady=(6, 0))
+        spacing = ttk.Frame(controls)
+        spacing.grid(row=5, column=3, sticky="w", pady=(6, 0))
+        ttk.Checkbutton(spacing, text="Spaces to dots", variable=self.spaces_to_dots_var,
+                        command=lambda: self.dots_to_spaces_var.set(False) if self.spaces_to_dots_var.get() else None).pack(side="left")
+        ttk.Checkbutton(spacing, text="Dots to spaces", variable=self.dots_to_spaces_var,
+                        command=lambda: self.spaces_to_dots_var.set(False) if self.dots_to_spaces_var.get() else None).pack(side="left", padx=(8, 0))
         ttk.Button(controls, text="Reset Rename Controls", command=self.reset_controls).grid(row=5, column=4, sticky="e", padx=6, pady=(6, 0))
         ttk.Checkbutton(
             controls, text="Clean punctuation: ( ) , _ - and repeated dots",
@@ -352,8 +422,8 @@ class RenameGUI(ttk.Frame):
         ttk.Button(
             buttons, text="Rename Selected File",
             command=self.apply_selected_rename).pack(side="right", padx=6)
-        ttk.Button(buttons, text="Rename Checked Files",
-                   command=self.apply_renames).pack(side="right")
+        self.rename_checked_button = ttk.Button(buttons, text="Rename Checked Files", command=self.apply_renames)
+        self.rename_checked_button.pack(side="right")
 
         combined_area = ttk.Frame(buttons)
         combined_area.pack(side="left", fill="x", expand=True)
@@ -437,6 +507,7 @@ class RenameGUI(ttk.Frame):
             preserve_resolution_case=self.preserve_resolution_case_var.get(),
             convert_x_format=self.convert_x_var.get(),
             spaces_to_dots=self.spaces_to_dots_var.get(),
+            dots_to_spaces=(self.dots_to_spaces_var.get() if hasattr(self, "dots_to_spaces_var") else False),
             clean_punctuation=(self.clean_punctuation_var.get() if hasattr(self, "clean_punctuation_var") else False),
             numbering=self.numbering_var.get(),
             number_start=integer(self.number_start_var, 1),
@@ -497,6 +568,81 @@ class RenameGUI(ttk.Frame):
         path = self._context_path()
         if path is not None:
             self._copy_context_text(path.parent.name)
+
+    def _folder_mode(self) -> bool:
+        variable = getattr(self, "folder_mode_var", None)
+        return bool(variable is not None and variable.get())
+
+    def _rename_mode_changed(self):
+        if getattr(self, "file_task_active", False):
+            self.folder_mode_var.set(self._last_folder_mode)
+            return
+        mode = self.folder_mode_var.get()
+        self._last_folder_mode = mode
+        self.table.heading("current", text="Current Folder Name" if mode else "Current Filename")
+        self.table.heading("proposed", text="Proposed Folder Name" if mode else "Proposed Filename")
+        self.whole_name_check.configure(text="Whole folder name" if mode else "Whole filename")
+        self.directory_name_check.configure(state="disabled" if mode else "normal")
+        self.rename_checked_button.configure(text="Rename Checked Folders" if mode else "Rename Checked Files")
+        self.refresh_preview()
+
+    def _apply_folder_paths(self, paths, on_success=None):
+        options = self.options()
+        folders = list(dict.fromkeys(path.parent for path in paths))
+        try:
+            plan = {folder: folder.with_name(transform_stem(folder.name, options, i))
+                    for i, folder in enumerate(folders)}
+        except ValueError as error:
+            messagebox.showerror("Invalid folder name", str(error), parent=self)
+            return
+        plan = {a: b for a, b in plan.items() if a != b}
+        if not plan:
+            messagebox.showinfo("Rename Folders", "The current controls do not change these folder names.", parent=self)
+            return
+        preview = "\n".join(f"{a} → {b.name}" for a, b in list(plan.items())[:15])
+        if len(plan) > 15:
+            preview += f"\n…and {len(plan) - 15} more"
+        if messagebox.askyesno("Confirm Folder Rename", f"Rename {len(plan)} containing folder(s)? All files inside move with them.\n\n{preview}", parent=self):
+            self._apply_folder_rename(plan, on_success=on_success)
+
+    def _apply_folder_rename(self, plan, undoing=False, on_success=None):
+        if getattr(self, "file_task_active", False):
+            return
+        def finished(mapping, error):
+            self.file_task_active = False
+            if error:
+                messagebox.showerror("Folder rename failed", str(error), parent=self)
+                return
+            if self.renamed_callback:
+                self.renamed_callback(mapping)
+            self._replace_paths(mapping)
+            current = self.input_var.get()
+            if current and Path(current) in mapping:
+                self.input_var.set(str(mapping[Path(current)]))
+            self.last_rename = {}
+            self.last_rename_all = {}
+            self.last_folder_rename = None if undoing else dict(plan)
+            self.undo_button.configure(state="disabled" if undoing else "normal")
+            self.status_var.set(f"Renamed {len(plan)} folder(s).")
+            for folder, destination in plan.items():
+                RenameGUI._append_activity_log(self, f"Renamed folder: {folder} → {destination}")
+            self.refresh_preview()
+            if on_success:
+                on_success()
+        callback = getattr(self, "folder_rename_callback", None)
+        if callback:
+            self.file_task_active = True
+            if not callback(plan, finished):
+                self.file_task_active = False
+        else:
+            tracked = list(self.paths.values())
+            def work():
+                mapping = plan_folder_batch(plan, tracked)
+                if any(self.busy_callback(path)[0] for path in mapping):
+                    raise RuntimeError('A file in these folders is busy.')
+                execute_folder_batch(plan)
+                return mapping
+            run_background(self, work, finished)
 
     def add_files_dialog(self) -> None:
         selected = filedialog.askopenfilenames(
@@ -590,19 +736,27 @@ class RenameGUI(ttk.Frame):
         except tk.TclError:
             return
         checked_index = 0
-        proposed: list[Path] = []
+        folder_mode = RenameGUI._folder_mode(self)
+        folder_targets = {}
+        if folder_mode:
+            for iid in self.table.get_children():
+                path = self.paths[iid]
+                if self.table.item(iid, "values")[0] == "☑" and path.parent not in folder_targets:
+                    folder_targets[path.parent] = transform_stem(path.parent.name, options, len(folder_targets))
         for iid in self.table.get_children():
             path = self.paths[iid]
             values = list(self.table.item(iid, "values"))
-            if values[0] == "☑":
-                destination = proposed_path(path, options, checked_index)
+            values[1] = path.parent.name if folder_mode else path.name
+            values[3] = str(path.parent.parent if folder_mode else path.parent)
+            if folder_mode:
+                values[2] = folder_targets.get(path.parent, path.parent.name)
+            elif values[0] == "☑":
+                values[2] = proposed_path(path, options, checked_index).name
                 checked_index += 1
-                values[2] = destination.name
-                proposed.append(destination)
             else:
                 values[2] = path.name
             blocked, reason = self.busy_callback(path)
-            values[4] = f"Busy — {reason}" if blocked else ("Changed" if values[2] != path.name else "Ready")
+            values[4] = f"Busy — {reason}" if blocked else ("Changed" if values[2] != values[1] else "Ready")
             self.table.item(iid, values=values)
 
     def set_all(self, checked: bool) -> None:
@@ -666,6 +820,8 @@ class RenameGUI(ttk.Frame):
         self.case_mode_var.set("Unchanged"); self.normalize_episode_var.set(False)
         self.preserve_resolution_case_var.set(False)
         self.convert_x_var.set(False); self.spaces_to_dots_var.set(False)
+        if hasattr(self, "dots_to_spaces_var"):
+            self.dots_to_spaces_var.set(False)
         self.numbering_var.set(False)
         self.number_start_var.set(1); self.number_width_var.set(2)
 
@@ -700,6 +856,9 @@ class RenameGUI(ttk.Frame):
 
     def _apply_paths(self, paths: list[Path], on_success=None) -> None:
         if getattr(self, "file_task_active", False):
+            return
+        if RenameGUI._folder_mode(self):
+            self._apply_folder_paths(paths, on_success)
             return
         busy = [(path, self.busy_callback(path)[1]) for path in paths
                 if self.busy_callback(path)[0]]
@@ -741,6 +900,7 @@ class RenameGUI(ttk.Frame):
             completed = {old: completed_all[old] for old in changed}
             if self.renamed_callback:
                 self.renamed_callback(completed_all)
+            self.last_folder_rename = None
             self.last_rename = completed
             self.last_rename_all = completed_all
             self.undo_button.configure(state="normal")
@@ -796,6 +956,10 @@ class RenameGUI(ttk.Frame):
         self.refresh_preview()
 
     def undo(self) -> None:
+        folder_rename = getattr(self, "last_folder_rename", None)
+        if folder_rename:
+            self._apply_folder_rename({new: old for old, new in folder_rename.items()}, undoing=True)
+            return
         if not self.last_rename or getattr(self, "file_task_active", False):
             return
         reverse = {new: old for old, new in self.last_rename.items()}

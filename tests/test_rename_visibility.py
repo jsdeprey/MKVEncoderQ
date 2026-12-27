@@ -1,5 +1,6 @@
 import queue
 import threading
+import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -7,6 +8,7 @@ from unittest.mock import Mock
 
 from video_optimizer.gui import OptimizerGUI
 from video_optimizer.inspection import MediaInspection
+from video_optimizer.queueing import LiveQueue
 
 
 class Table:
@@ -79,3 +81,30 @@ class RenameVisibilityTests(unittest.TestCase):
         self.assertEqual(ui.table.visible,[str(logical)])
         self.assertEqual(ui.completed_outputs,{logical:new})
         self.assertTrue(ui.table.rows[str(logical)]['values'][2].endswith('new.mkv'))
+
+
+class RenameCompletedHistoryTests(unittest.TestCase):
+    def test_renamed_generated_output_is_not_rediscovered(self):
+        for suffix, displayed in [('.mp4', True), ('.mkv', True), ('.mkv', False)]:
+            with self.subTest(suffix=suffix, displayed=displayed), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory).resolve()
+                source = root / ('original' + suffix)
+                output = root / 'original.mkv'
+                destination = root / 'short.mkv'
+                output.write_bytes(b'video')
+                paths = [source] if displayed else []
+                ui = gui_fixture(paths, paths, {source: output} if displayed else {})
+                ui.live = LiveQueue(root, 0)
+                ui.live.completed.update({source, output})
+                output.rename(destination)
+                OptimizerGUI.paths_renamed(ui, {output: destination})
+                self.assertIn(destination, ui.live.completed)
+                ui.live.refresh()
+                ui.live.refresh()
+                self.assertNotIn(destination, ui.live.items)
+                self.assertFalse(ui.live.has_pending())
+                destination.rename(output)
+                OptimizerGUI.paths_renamed(ui, {destination: output})
+                self.assertIn(output, ui.live.completed)
+                ui.live.refresh_incremental()
+                self.assertNotIn(output, ui.live.items)

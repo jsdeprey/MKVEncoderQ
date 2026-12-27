@@ -11,15 +11,15 @@ from .models import MediaFile
 IGNORED_MARKERS = (".cleaning.", ".mkvclean-temp.", ".video-optimizer-", "mkvencoderq-rename-")
 
 
-def _eligible_name(path: Path) -> bool:
+def _eligible_name(path: Path, include_mp4: bool = False) -> bool:
     name = path.name.lower()
-    return path.suffix.lower() == ".mkv" and not any(
+    return path.suffix.lower() in ({".mkv", ".mp4"} if include_mp4 else {".mkv"}) and not any(
         marker in name for marker in IGNORED_MARKERS
     )
 
 
-def _eligible(path: Path) -> bool:
-    return path.is_file() and _eligible_name(path)
+def _eligible(path: Path, include_mp4: bool = False) -> bool:
+    return path.is_file() and _eligible_name(path, include_mp4)
 
 
 def scan_iter(
@@ -27,11 +27,12 @@ def scan_iter(
     recursive: bool,
     run_event: Event | None = None,
     stop_event: Event | None = None,
+    include_mp4: bool = False,
 ) -> Iterator[MediaFile]:
     path = path.expanduser().resolve()
 
     if path.is_file():
-        if _eligible(path):
+        if _eligible(path, include_mp4):
             yield MediaFile(path)
         return
 
@@ -60,7 +61,7 @@ def scan_iter(
                             directories.append(Path(entry.path))
                     elif entry.is_file(follow_symlinks=False):
                         candidate = Path(entry.path)
-                        if _eligible_name(candidate):
+                        if _eligible_name(candidate, include_mp4):
                             files.append(candidate)
                 except OSError:
                     continue
