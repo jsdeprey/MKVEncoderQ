@@ -1,4 +1,4 @@
-MKV ENCODER Q 6.0.22 (test build)
+MKV ENCODER Q 6.0.23 (test build)
 
 REQUIRED BINARIES (not bundled)
 - Inspection: ffprobe.exe

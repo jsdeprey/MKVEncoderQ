@@ -361,17 +361,65 @@ class CombinedApp(RootWindow):
                 return False
         return self.encoder._start_file_task(reserved, work, finished)
 
+    def folder_rename_busy_reason(self, plan) -> str:
+        """Only work using a renamed subtree blocks a folder transaction."""
+        folders = tuple(Path(folder) for folder in plan)
+        def affected(path):
+            return path is not None and any(Path(path).is_relative_to(folder) for folder in folders)
+        encoder = self.encoder
+        live = getattr(encoder, "live", None)
+        if getattr(encoder, "start_pending", False):
+            return "Encoder is starting; try again once its queue is ready."
+        # Running worker/watcher threads capture these roots. Child folders can
+        # move, but moving the captured input/output root needs a stopped run.
+        if getattr(encoder, "running", False):
+            roots = [getattr(live, "root", None), getattr(live, "excluded_root", None)]
+            config = getattr(encoder, "run_config", None)
+            output = getattr(config, "output_directory", "")
+            if output:
+                roots.append(Path(output))
+            if any(affected(root) for root in roots):
+                return "Stop Encoder before renaming its current input or output root. Waiting subfolders can be renamed."
+        if live:
+            outputs = getattr(encoder, "completed_outputs", {})
+            for item in live.snapshot():
+                if item.status in {"Sampling", "Encoding", "Paused"} and (
+                        affected(item.path) or affected(outputs.get(item.path))):
+                    return f"A file inside this folder is {item.status.lower()}: {item.path.name}"
+        lock = getattr(encoder, "inspection_lock", None)
+        if lock:
+            with lock:
+                inspecting = getattr(encoder, "inspection_active_path", None)
+        else:
+            inspecting = getattr(encoder, "inspection_active_path", None)
+        if affected(inspecting):
+            return "A file inside this folder is being inspected. Try again when that inspection finishes."
+        for paths in getattr(encoder, "retained_action_paths", {}).values():
+            if any(affected(path) for path in paths):
+                return "A file operation is using this folder."
+        if any(affected(path) for path in getattr(encoder, "external_cleaning_paths", set())):
+            return "Cleaner is using a file inside this folder."
+        cleaner = getattr(self, "cleaner", None)
+        if cleaner and getattr(cleaner, "running", False):
+            # Cleaner owns MediaFile objects for the entire current batch, so
+            # its pending files also need their paths kept stable until done.
+            if any(affected(path) for path in getattr(cleaner, "row_ids", {})):
+                return "Cleaner has files from this folder in its current batch."
+            current = getattr(cleaner, "input_var", None)
+            root = Path(current.get()) if current and current.get() else None
+            if getattr(cleaner, "discovery_active", False) and root is not None and (
+                    affected(root) or any(folder.is_relative_to(root) for folder in folders)):
+                return "Cleaner is scanning this folder. Try again when discovery finishes."
+        return ""
+
     def rename_folder_task(self, plan, finished):
         """Plan off Tk, reserve descendants, rename once, then migrate all tabs."""
         encoder = self.encoder
-        def busy():
-            return (encoder.running or getattr(encoder, "start_pending", False)
-                    or encoder.directory_discovery_active
-                    or encoder._inspection_work_pending()
-                    or self.cleaner.running or getattr(self.cleaner, "file_task_active", False)
-                    or bool(getattr(encoder, "retained_action_paths", {})))
-        if busy():
-            messagebox.showinfo("Folder is busy", "Stop Encoder and wait for inventory, inspection and Cleaner work to finish before renaming a folder.", parent=self)
+        def busy_reason():
+            return CombinedApp.folder_rename_busy_reason(self, plan)
+        reason = busy_reason()
+        if reason:
+            messagebox.showinfo("Folder is busy", reason, parent=self)
             return False
         tracked = set(self.renamer.paths.values())
         for owner, names in ((encoder, ("completed_outputs", "inspection_results", "file_selection",
@@ -394,8 +442,9 @@ class CombinedApp(RootWindow):
             if error:
                 finished(None, error)
                 return
-            if busy():
-                finished(None, RuntimeError('Folder work started while preparing the rename; try again when idle.'))
+            reason = busy_reason()
+            if reason:
+                finished(None, RuntimeError(reason))
                 return
             def work():
                 execute_folder_batch(plan)

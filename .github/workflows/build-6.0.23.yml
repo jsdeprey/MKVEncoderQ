@@ -1,0 +1,62 @@
+name: Build 6.0.23 for testing
+on:
+  push:
+    branches: [build/v6.0.23]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements.txt
+      - name: Install FFmpeg for MP4 integration tests
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - run: python -m unittest discover -s tests -q
+  windows:
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Build Windows executables
+        shell: cmd
+        run: build.bat
+      - name: Check version and interface
+        shell: pwsh
+        run: |
+          @'
+          from video_optimizer import __version__
+          from video_optimizer.combined_gui import CombinedApp
+          assert __version__ == '6.0.23'
+          app = CombinedApp()
+          app.withdraw()
+          app.update_idletasks()
+          assert not app.renamer.folder_mode_var.get()
+          assert not app.cleaner.include_mp4_var.get()
+          app.renamer.folder_mode_var.set(True)
+          app.renamer._rename_mode_changed()
+          assert app.renamer.table.heading('current', 'text') == 'Current Folder Name'
+          app.renamer.folder_mode_var.set(False)
+          app.renamer._rename_mode_changed()
+          app.destroy()
+          '@ | python -
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Package downloads
+        shell: pwsh
+        run: |
+          Compress-Archive -Path dist/MKVEncoderQ.exe,dist/MKVEncoderQ-CLI.exe,dist/USER_GUIDE.html -DestinationPath MKVEncoderQ_v6.0.23_Windows_x64.zip
+          git archive --format=zip --prefix=MKVEncoderQ_v6.0.23/ -o MKVEncoderQ_v6.0.23.zip HEAD
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MKVEncoderQ_v6.0.23_Test_Build
+          path: MKVEncoderQ_v6.0.23*.zip
+          retention-days: 30

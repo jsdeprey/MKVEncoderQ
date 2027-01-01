@@ -1,4 +1,4 @@
-# MKV Encoder Q 6.0.22 (test build)
+# MKV Encoder Q 6.0.23 (test build)
 
 ## Required binaries — install these first
 
@@ -51,6 +51,8 @@ MKV Encoder Q 6.0.21. Click a screenshot to view it at full size.
 [![Rename tab](screenshots/rename.png)](screenshots/rename.png)
 
 Version 6.0.22 adds folder rename mode and dots-to-spaces, optional MP4 metadata cleanup, batch backup reverts, and rename/revert state fixes. See [6.0.22 notes](RELEASE_NOTES_6.0.22.md).
+
+Version 6.0.23 allows waiting subfolders to be renamed during unrelated encodes. See [6.0.23 notes](RELEASE_NOTES_6.0.23.md).
 
 Created by Jeff Deprey.
 
